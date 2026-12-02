@@ -91,7 +91,7 @@ for (const returningUser of [false, true]) {
         await page.getByRole("button", { name: "Join bakery" }).click();
       }
       await expect(
-        page.getByRole("heading", { name: "What would you like to record?" }),
+        page.getByRole("heading", { name: "Sales register" }),
       ).toBeVisible();
       await expect(page).toHaveURL(/\/home$/);
       const storedAuth = await page.evaluate(() =>

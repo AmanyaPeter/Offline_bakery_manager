@@ -4,8 +4,8 @@
   "short_name": "Bakery",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f5f6fa",
-  "theme_color": "#ffffff",
+  "background_color": "#f9faf4",
+  "theme_color": "#f9faf4",
   "icons": [
     {
       "src": "/icon-192.png",

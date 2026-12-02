@@ -60,6 +60,9 @@ const actionIconPaths: Record<string, string> = {
   backup: "M12 3 4.5 6v5c0 5 3 8 7.5 10 4.5-2 7.5-5 7.5-10V6zM9 12l2 2 4-4",
   account:
     "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2",
+  help: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zm-2.5-13a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2m0 4h.01",
+  more: "M4 6h16M4 12h16M4 18h16",
+  chevron: "m9 6 6 6-6 6",
   sync: "M20 7v5h-5M4 17v-5h5m-4-4a8 8 0 0 1 13-2l2 3M4 15l2 3a8 8 0 0 0 13-2",
 };
 
@@ -360,19 +363,27 @@ function App() {
             className={path === "home" ? "active" : undefined}
             aria-current={path === "home" ? "page" : undefined}
           >
-            <Icon name="home" />
+            <span className="nav-icon">
+              <Icon name="home" />
+            </span>
             Register
           </Link>
           <NavLink to="/records">
-            <Icon name="records" />
+            <span className="nav-icon">
+              <Icon name="records" />
+            </span>
             Records
           </NavLink>
           <NavLink to="/backup">
-            <Icon name="backup" />
+            <span className="nav-icon">
+              <Icon name="backup" />
+            </span>
             Backup
           </NavLink>
           <NavLink to="/account">
-            <Icon name="account" />
+            <span className="nav-icon">
+              <Icon name="account" />
+            </span>
             Account
           </NavLink>
         </nav>
@@ -390,23 +401,26 @@ function App() {
                 <span className={online ? "online-dot" : "offline-dot"} />
                 {online ? "Online" : "Offline — you can keep working"}
               </strong>
-              <span>
-                {pending.length || rejected.length
-                  ? `${pending.length} waiting for backup · ${rejected.length} need attention`
-                  : "All recorded transactions backed up"}
-              </span>
-              {!authenticated && (
+              {pending.length > 0 && (
+                <span>{pending.length} waiting for backup</span>
+              )}
+              {rejected.length > 0 && (
+                <Link to="/backup">{rejected.length} need attention</Link>
+              )}
+              {online && !authenticated && path !== "account" && (
                 <Link to="/account">Sign in to back up this phone</Link>
               )}
             </div>
-            <button
-              className="secondary sync-button"
-              disabled={syncing || !authenticated || !online}
-              onClick={() => void runSync(true)}
-            >
-              <Icon name="sync" />
-              {syncing ? "Backing up…" : "Sync now"}
-            </button>
+            {online && authenticated && (
+              <button
+                className="secondary sync-button"
+                disabled={syncing}
+                onClick={() => void runSync(true)}
+              >
+                <Icon name="sync" />
+                {syncing ? "Backing up…" : "Sync now"}
+              </button>
+            )}
           </aside>
         )}
         {message && (
@@ -447,28 +461,17 @@ function App() {
           <>
             {path === "home" && (
               <>
-                <h1>
-                  {seller
-                    ? "What would you like to record?"
-                    : "Bakery production"}
-                </h1>
-                <section className="workflow-entry" aria-label="Workflow help">
-                  <div>
-                    <strong>
-                      {seller
-                        ? "From bread delivery to sale"
-                        : "From ingredients to bread sales"}
-                    </strong>
-                    <p>
-                      {seller
-                        ? "Confirm bread received and record your sales."
-                        : "Follow the steps for ingredients, baking, and selling bread."}
-                    </p>
-                  </div>
-                  <Link className="button secondary" to="/home?guide=start">
-                    Open step-by-step guide
+                <div className="register-heading">
+                  <h1>{seller ? "Sales register" : "Bakery register"}</h1>
+                  <Link
+                    className="guide-link"
+                    to="/home?guide=start"
+                    aria-label="Open step-by-step guide"
+                  >
+                    <Icon name="help" />
+                    Guide
                   </Link>
-                </section>
+                </div>
                 {guidePage !== null && (
                   <WorkflowGuide
                     key={identity.role + ":" + guidePage}
@@ -477,88 +480,110 @@ function App() {
                     onClose={() => navigate("/home", { replace: true })}
                   />
                 )}
-                <section className="workbench" aria-label="Bakery balances">
-                  <div className="stock-card">
-                    <span>
-                      <Icon name="production" /> Bread at your location
-                    </span>
+                <div className="workbench">
+                  <section
+                    className="stock-card"
+                    aria-label="Bread at your location"
+                  >
+                    <span>Bread at your location</span>
                     <strong>
                       {totals.stock[identity.location_id] || 0}{" "}
                       <small>loaves</small>
                     </strong>
-                    <Link to="/balance">View bread stock</Link>
-                  </div>
-                  <dl className="money-card">
-                    {!seller && (
-                      <div>
-                        <dt>
-                          <Icon name="production" /> Latest bake cost per loaf
-                        </dt>
-                        <dd>
-                          {latestBakeCost
-                            ? ugx(latestBakeCost.perLoaf)
-                            : "Unavailable"}
-                        </dd>
-                      </div>
-                    )}
-                    <div>
-                      <dt>
-                        <Icon name="sale" /> Money collected
-                      </dt>
-                      <dd>{ugx(totals.cash)}</dd>
-                    </div>
-                    <div>
-                      <dt>
-                        <Icon name="balance" /> Customer credit outstanding
-                      </dt>
-                      <dd>{ugx(totals.debt)}</dd>
-                    </div>
-                  </dl>
-                </section>
-                <nav className="actions" aria-label="Bakery actions">
-                  {(seller
-                    ? [
-                        ["sale", "Sold Bread"],
-                        ["receipt", "Received Bread"],
-                        ["balance", "Bread Left"],
-                        ["return", "Return Bread"],
-                        ["records", "My Records"],
-                      ]
-                    : [
-                        ["production", titles.production],
-                        ["sale", "Sold Bread"],
-                        ["transfer", "Give Bread to Seller"],
-                        ["purchase", "Bought Ingredients"],
-                        ["ingredient_count", "Count Ingredients Left"],
-                        ["expense", "Expenses"],
-                        ["reports", "Reports"],
-                      ]
-                  ).map(([url, title]) => (
-                    <Link
-                      key={url}
-                      to={"/" + url}
-                      className={
-                        url === (seller ? "sale" : "production")
-                          ? "primary-action"
-                          : undefined
-                      }
-                    >
-                      <Icon name={url} className="action-icon" />
-                      {title}
-                      <span aria-hidden="true">›</span>
+                    <Link to="/balance">
+                      Bread Left <Icon name="chevron" />
                     </Link>
-                  ))}
-                </nav>
-                {!seller && (
-                  <Link className="block" to="/receipts">
-                    Confirm returned bread
-                  </Link>
-                )}
-                {identity.role === "owner" && (
-                  <Link className="block" to="/admin">
-                    Owner administration
-                  </Link>
-                )}
+                    <Icon name="production" className="stock-icon" />
+                  </section>
+                  <section className="register-actions">
+                    <h2>Quick actions</h2>
+                    <nav className="actions" aria-label="Bakery actions">
+                      {(seller
+                        ? [
+                            ["sale", titles.sale],
+                            ["receipt", titles.receipt],
+                          ]
+                        : [
+                            ["production", titles.production],
+                            ["sale", titles.sale],
+                            ["purchase", titles.purchase],
+                            ["transfer", titles.transfer],
+                          ]
+                      ).map(([url, title]) => (
+                        <Link
+                          key={url}
+                          to={"/" + url}
+                          className={
+                            url === (seller ? "sale" : "production")
+                              ? "primary-action"
+                              : undefined
+                          }
+                        >
+                          <Icon name={url} className="action-icon" />
+                          {title}
+                        </Link>
+                      ))}
+                    </nav>
+                  </section>
+                </div>
+                <div className="register-details">
+                  <details className="register-panel">
+                    <summary>
+                      <Icon name="more" /> More actions <Icon name="chevron" />
+                    </summary>
+                    <nav
+                      className="register-list"
+                      aria-label="More bakery actions"
+                    >
+                      {(seller
+                        ? [["return", titles.return, "return"]]
+                        : [
+                            [
+                              "ingredient_count",
+                              titles.ingredient_count,
+                              "ingredient_count",
+                            ],
+                            ["expense", titles.expense, "expense"],
+                            ["receipts", "Confirm returned bread", "receipt"],
+                            ["reports", "Reports", "reports"],
+                            ...(identity.role === "owner"
+                              ? [["admin", "Owner administration", "account"]]
+                              : []),
+                          ]
+                      ).map(([url, title, icon]) => (
+                        <Link key={url} to={"/" + url}>
+                          <Icon name={icon} /> {title} <Icon name="chevron" />
+                        </Link>
+                      ))}
+                    </nav>
+                  </details>
+                  <details className="register-panel">
+                    <summary>
+                      <Icon name="balance" /> Money summary{" "}
+                      <Icon name="chevron" />
+                    </summary>
+                    <dl className="money-card">
+                      {!seller && (
+                        <div>
+                          <dt>Latest bake cost per loaf</dt>
+                          <dd>
+                            {latestBakeCost
+                              ? ugx(latestBakeCost.perLoaf)
+                              : "Unavailable"}
+                          </dd>
+                        </div>
+                      )}
+                      <div>
+                        <dt>Money collected</dt>
+                        <dd>{ugx(totals.cash)}</dd>
+                      </div>
+                      <div>
+                        <dt>Customer credit outstanding</dt>
+                        <dd>{ugx(totals.debt)}</dd>
+                      </div>
+                    </dl>
+                  </details>
+                </div>
               </>
             )}
             {path in titles && (
@@ -808,7 +833,6 @@ function App() {
           </>
         )}
       </main>
-      <footer>Bakery Manager · UGX · Africa/Kampala</footer>
     </div>
   );
 }
@@ -923,7 +947,6 @@ function Account({
           >
             Continue with Google
           </button>
-          <p>Use Google to sign in or create an account.</p>
           <p className="account-divider">
             <span>Or use email</span>
           </p>
