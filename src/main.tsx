@@ -8,7 +8,7 @@ import {
   useLocation,
 } from "react-router-dom";
 import { db, type Outgoing } from "./db";
-import { supabase, rpc, transport } from "./api";
+import { googleCallbackPath, supabase, rpc, transport } from "./api";
 import { Synchronizer } from "./sync";
 import {
   report,
@@ -23,6 +23,7 @@ import {
   type Ingredient,
   type Location,
 } from "./domain";
+import { nextGuidePage, StageInstructions, WorkflowGuide } from "./workflow";
 import "./style.css";
 const sync = new Synchronizer(db, transport);
 const titles: Record<EventType, string> = {
@@ -103,7 +104,12 @@ function App() {
   const [identity, setIdentity] = useState<Identity | null>(null),
     [ready, setReady] = useState(false),
     [online, setOnline] = useState(navigator.onLine),
-    [authenticated, setAuthenticated] = useState(false),
+    [authenticatedUserId, setAuthenticatedUserId] = useState<string | null>(
+      null,
+    ),
+    [checkingAccount, setCheckingAccount] = useState(
+      () => window.location.pathname === googleCallbackPath && !!supabase,
+    ),
     [records, setRecords] = useState<BusinessEvent[]>([]),
     [outbox, setOutbox] = useState<Outgoing[]>([]),
     [ingredients, setIngredients] = useState<Ingredient[]>([]),
@@ -111,8 +117,13 @@ function App() {
     [message, setMessage] = useState(""),
     [error, setError] = useState(""),
     [syncing, setSyncing] = useState(false);
-  const navigate = useNavigate(),
-    path = useLocation().pathname.slice(1) || "home";
+  const authenticated = authenticatedUserId !== null;
+  const navigate = useNavigate();
+  const location = useLocation();
+  const path = location.pathname.slice(1) || "home";
+  const search = new URLSearchParams(location.search);
+  const guidePage = path === "home" ? search.get("guide") : null;
+  const guided = search.get("guided") === "1";
   async function refresh(i = identity) {
     if (!i) return;
     setRecords(await db.visible(i));
@@ -127,13 +138,15 @@ function App() {
     );
     setLocations((await db.get<Location[]>("locations:" + i.bakery_id)) || []);
   }
-  async function loadProfile() {
+  async function loadProfile(userId: string) {
     if (!supabase) return null;
     const { data, error } = await supabase
       .from("profiles")
       .select("*")
-      .single();
-    if (error || !data) return null;
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return null;
     const i = data as Identity;
     const old = await db.get<Identity>("identity");
     if (
@@ -141,8 +154,6 @@ function App() {
       (old.role !== i.role || old.location_id !== i.location_id)
     )
       await db.set("cursor:" + i.user_id, 0);
-    await db.set("identity", i);
-    setIdentity(i);
     const [ings, locs, settings] = await Promise.all([
       supabase.from("ingredients").select("*"),
       supabase.from("stock_locations").select("*"),
@@ -155,13 +166,20 @@ function App() {
     await db.set("ingredients:" + i.bakery_id, ings.data);
     await db.set("locations:" + i.bakery_id, locs.data);
     await refresh(i);
+    await db.set("identity", i);
+    setIdentity(i);
     return i;
   }
   async function runSync(force = false) {
-    if (!identity || !supabase || !authenticated || !navigator.onLine) return;
+    if (
+      !identity ||
+      identity.user_id !== authenticatedUserId ||
+      !navigator.onLine
+    )
+      return;
     setSyncing(true);
     try {
-      const i = await loadProfile();
+      const i = await loadProfile(authenticatedUserId);
       if (!i)
         throw new Error(
           "Your bakery access could not be verified. Sign in again.",
@@ -198,19 +216,72 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (!supabase) return;
+    if (!ready || !supabase) return;
+    let checkedUserId: string | undefined;
+    let active = true;
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAuthenticated(!!session);
-      if (session)
-        setTimeout(
-          () => void loadProfile().catch((e) => setError(errorText(e))),
-          0,
-        );
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      const returningFromGoogle =
+        window.location.pathname === googleCallbackPath;
+      if (!session) {
+        checkedUserId = undefined;
+        setAuthenticatedUserId(null);
+        setCheckingAccount(false);
+        if (event === "INITIAL_SESSION" && returningFromGoogle) {
+          setError(
+            "Google sign-in didn’t finish. Choose Continue with Google to try again.",
+          );
+          navigate("/account", { replace: true });
+        }
+        return;
+      }
+
+      const userId = session.user.id;
+      if (checkedUserId === userId) return;
+      checkedUserId = userId;
+      setCheckingAccount(true);
+      setAuthenticatedUserId(null);
+      setError("");
+      // Auth listeners run under the SDK lock. Read the profile after it releases.
+      setTimeout(async () => {
+        if (!active || checkedUserId !== userId) return;
+        try {
+          const cached = await db.get<Identity>("identity");
+          if (cached && cached.user_id !== userId) {
+            setIdentity(null);
+            setRecords([]);
+            setOutbox([]);
+            setIngredients([]);
+            setLocations([]);
+            await db.meta.delete("identity");
+          }
+          const profile = await loadProfile(userId);
+          if (!active || checkedUserId !== userId) return;
+          if (!profile) {
+            setIdentity(null);
+            await db.meta.delete("identity");
+          }
+          setAuthenticatedUserId(userId);
+          navigate(profile ? "/home" : "/account", {
+            replace: returningFromGoogle,
+          });
+        } catch (e) {
+          if (!active || checkedUserId !== userId) return;
+          checkedUserId = undefined;
+          setError("Could not open your account. " + errorText(e));
+          navigate("/account", { replace: returningFromGoogle });
+        } finally {
+          if (active && (!checkedUserId || checkedUserId === userId))
+            setCheckingAccount(false);
+        }
+      }, 0);
     });
-    return () => subscription.unsubscribe();
-  }, []);
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [ready]);
   useEffect(() => {
     void runSync();
     const timer = setInterval(() => void runSync(), 30000);
@@ -224,7 +295,7 @@ function App() {
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("focus", resume);
     };
-  }, [identity?.user_id, authenticated, online]);
+  }, [identity?.user_id, authenticatedUserId, online]);
   const totals = report(records),
     pending = outbox.filter((x) => x.status === "pending"),
     rejected = outbox.filter((x) => x.status === "rejected");
@@ -235,7 +306,8 @@ function App() {
       await db.save(identity, type, payload, effective);
       await refresh();
       setMessage("Saved on this phone. Waiting for backup.");
-      navigate("/home");
+      const next = guided ? nextGuidePage(type) : undefined;
+      navigate(next ? "/home?guide=" + next : "/home");
       void runSync(true);
     } catch (e) {
       setError(errorText(e));
@@ -262,10 +334,12 @@ function App() {
       .reverse()
       .find((event) => event.event_type === "production");
   const latestBakeCost = latestBake && totals.batchCosts[latestBake.event_id];
-  if (!ready)
+  if (!ready || checkingAccount)
     return (
       <main>
-        <h1>Opening your records…</h1>
+        <h1>
+          {checkingAccount ? "Opening your account…" : "Opening your records…"}
+        </h1>
       </main>
     );
   return (
@@ -351,11 +425,19 @@ function App() {
             </button>
           </div>
         )}
-        {!identity || path === "account" ? (
+        {!identity ||
+        path === "account" ||
+        location.pathname === googleCallbackPath ? (
           <Account
             authenticated={authenticated}
             onReady={async () => {
-              await loadProfile();
+              if (
+                !authenticatedUserId ||
+                !(await loadProfile(authenticatedUserId))
+              )
+                throw new Error(
+                  "Could not open your bakery. Try signing in again.",
+                );
               navigate("/home");
             }}
             onError={setError}
@@ -370,6 +452,31 @@ function App() {
                     ? "What would you like to record?"
                     : "Bakery production"}
                 </h1>
+                <section className="workflow-entry" aria-label="Workflow help">
+                  <div>
+                    <strong>
+                      {seller
+                        ? "From bread delivery to sale"
+                        : "From ingredients to bread sales"}
+                    </strong>
+                    <p>
+                      {seller
+                        ? "Confirm bread received and record your sales."
+                        : "Follow the steps for ingredients, baking, and selling bread."}
+                    </p>
+                  </div>
+                  <Link className="button secondary" to="/home?guide=start">
+                    Open step-by-step guide
+                  </Link>
+                </section>
+                {guidePage !== null && (
+                  <WorkflowGuide
+                    key={identity.role + ":" + guidePage}
+                    role={identity.role}
+                    requestedPage={guidePage}
+                    onClose={() => navigate("/home", { replace: true })}
+                  />
+                )}
                 <section className="workbench" aria-label="Bakery balances">
                   <div className="stock-card">
                     <span>
@@ -463,6 +570,7 @@ function App() {
                 locations={locations}
                 identity={identity}
                 save={save}
+                guided={guided}
               />
             )}
             {path === "receipts" && (
@@ -691,7 +799,10 @@ function App() {
               <Admin
                 onError={setError}
                 onMessage={setMessage}
-                refresh={loadProfile}
+                refresh={async () =>
+                  authenticatedUserId && loadProfile(authenticatedUserId)
+                }
+                guided={guided}
               />
             )}
           </>
@@ -715,8 +826,28 @@ function Account({
   const [mode, setMode] = useState("signin"),
     [busy, setBusy] = useState(false),
     [info, setInfo] = useState("");
+  async function continueWithGoogle() {
+    if (!supabase || busy) return;
+    setBusy(true);
+    setInfo("");
+    onError("");
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: new URL(googleCallbackPath, window.location.origin).href,
+          queryParams: { prompt: "select_account" },
+        },
+      });
+      if (error) throw error;
+    } catch (err) {
+      setBusy(false);
+      onError(errorText(err));
+    }
+  }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    onError("");
     if (!supabase) {
       onError(
         "Add Supabase settings using .env.example and the deployment guide.",
@@ -739,20 +870,21 @@ function Account({
         });
         await onReady();
       } else if (mode === "signup") {
-        const { error } = await supabase.auth.signUp({
+        const { data, error } = await supabase.auth.signUp({
           email: String(f.get("email")),
           password: String(f.get("password")),
         });
         if (error) throw error;
-        setInfo("Check your email to confirm your account, then sign in.");
-        setMode("signin");
+        if (!data.session) {
+          setInfo("Check your email to confirm your account, then sign in.");
+          setMode("signin");
+        }
       } else {
         const { error } = await supabase.auth.signInWithPassword({
           email: String(f.get("email")),
           password: String(f.get("password")),
         });
         if (error) throw error;
-        await onReady();
       }
     } catch (err) {
       onError(errorText(err));
@@ -781,6 +913,21 @@ function Account({
           Your phone records remain available offline. Sign in with the same
           account to back them up.
         </p>
+      )}
+      {!authenticated && (
+        <div className="account-provider">
+          <button
+            type="button"
+            disabled={!supabase || busy}
+            onClick={() => void continueWithGoogle()}
+          >
+            Continue with Google
+          </button>
+          <p>Use Google to sign in or create an account.</p>
+          <p className="account-divider">
+            <span>Or use email</span>
+          </p>
+        </div>
       )}
       <form onSubmit={submit}>
         {!authenticated ? (
@@ -863,7 +1010,11 @@ function Account({
               type="button"
               className="secondary"
               onClick={async () => {
-                await supabase?.auth.signOut();
+                const result = await supabase?.auth.signOut({ scope: "local" });
+                if (result?.error) {
+                  onError(errorText(result.error));
+                  return;
+                }
                 await db.meta.delete("identity");
                 location.assign("/");
               }}
@@ -887,6 +1038,7 @@ function RecordForm({
   locations,
   identity,
   save,
+  guided = false,
 }: {
   type: EventType;
   records: BusinessEvent[];
@@ -894,7 +1046,12 @@ function RecordForm({
   locations: Location[];
   identity: Identity;
   save: (t: EventType, p: unknown, e: string) => Promise<void>;
+  guided?: boolean;
 }) {
+  const heading = React.useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (guided) heading.current?.focus();
+  }, [guided]);
   const [busy, setBusy] = useState(false),
     [lines, setLines] = useState(1),
     [unitPrice, setUnitPrice] = useState<number | string>(
@@ -1055,7 +1212,38 @@ function RecordForm({
       <Link className="back" to="/home">
         ‹ Back home
       </Link>
-      <h1>{titles[type]}</h1>
+      <h1 ref={heading} tabIndex={-1}>
+        {titles[type]}
+      </h1>
+      {type === "receipt" && identity.role !== "seller" ? (
+        <aside className="stage-instructions">
+          <strong>How to fill this in</strong>
+          <p>
+            Choose the seller’s return and enter how many loaves you counted at
+            the bakery.
+          </p>
+        </aside>
+      ) : (
+        <StageInstructions stage={type} />
+      )}
+      {type === "purchase" && !ingredients.length && (
+        <p className="hint">
+          {identity.role === "owner" ? (
+            <Link to="/admin?guided=1#add-ingredient">
+              Add an ingredient before recording a purchase
+            </Link>
+          ) : (
+            "Ask the owner to add ingredients, then tap Sync now to load them on this phone."
+          )}
+        </p>
+      )}
+      {type === "transfer" &&
+        !locations.some((item) => item.kind === "seller") && (
+          <p className="hint">
+            A seller must join the bakery before you can hand over bread. Ask
+            the owner to invite them, then sync to load their location.
+          </p>
+        )}
       {formError && (
         <p className="error" role="alert">
           {formError}
@@ -1583,8 +1771,8 @@ function Reports({
         </dl>
       ) : (
         <p>
-          Cost of bread sold and profit estimates need costed ingredient use
-          and enough recorded production first.
+          Cost of bread sold and profit estimates need costed ingredient use and
+          enough recorded production first.
         </p>
       )}
       <p>
@@ -1610,14 +1798,21 @@ function Admin({
   onError,
   onMessage,
   refresh,
+  guided,
 }: {
   onError: (e: string) => void;
   onMessage: (e: string) => void;
   refresh: () => Promise<unknown>;
+  guided: boolean;
 }) {
   const [busy, setBusy] = useState(false),
     [token, setToken] = useState(""),
     [audit, setAudit] = useState<any[]>([]);
+  const location = useLocation();
+  const ingredientHeading = React.useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (location.hash === "#add-ingredient") ingredientHeading.current?.focus();
+  }, [location.hash]);
   async function submit(e: FormEvent<HTMLFormElement>, action: string) {
     e.preventDefault();
     const form = e.currentTarget;
@@ -1674,7 +1869,10 @@ function Admin({
           <code>{token}</code>
         </div>
       )}
-      <h2>Add ingredient</h2>
+      <h2 id="add-ingredient" tabIndex={-1} ref={ingredientHeading}>
+        Add ingredient
+      </h2>
+      <StageInstructions stage="ingredients" />
       <form onSubmit={(e) => void submit(e, "ingredient")}>
         <label>
           Name
@@ -1685,7 +1883,7 @@ function Admin({
           <input name="unit" placeholder="kg, litre, piece" required />
         </label>
         <label>
-          Precision scale
+          Quantity precision scale
           <input
             name="scale"
             type="number"
@@ -1696,8 +1894,16 @@ function Admin({
             required
           />
         </label>
+        <p className="hint">
+          Keep 1000 for amounts such as 1.5 kg. Use 1 for whole pieces only.
+        </p>
         <button disabled={busy}>Add ingredient</button>
       </form>
+      {guided && (
+        <Link className="button secondary" to="/home?guide=purchase">
+          Continue to ingredient purchases
+        </Link>
+      )}
       <h2>Default bread price</h2>
       <form onSubmit={(e) => void submit(e, "price")}>
         <label>

@@ -10,6 +10,17 @@ Apply all files in `supabase/migrations/` in filename order using the SQL editor
 
 Enable email confirmation and configure email delivery appropriate for your users. Set the Auth Site URL to the final HTTPS app URL and allow only needed redirect URLs (include localhost for development only). Confirm the host URL before inviting users. Rate limits and email sending limits may require configuration in your Supabase project.
 
+### Google sign-in
+
+1. In Google Auth Platform, configure the consent screen and create a **Web application** OAuth client. Add the app origin as an authorized JavaScript origin. Set the authorized redirect URI to the callback shown in the Supabase Google provider settings, typically `https://<project-ref>.supabase.co/auth/v1/callback`.
+2. In Supabase Auth, enable the Google provider and enter the Google client ID and secret. Keep the secret in Supabase Auth settings.
+3. In Supabase Auth URL Configuration, allow the exact HTTPS app callback, such as `https://your-app.example/auth/callback`. Google redirects to Supabase first. Supabase then redirects to this app callback.
+4. Test **Continue with Google** with an existing user and a new user. New users create their bakery or join using an invitation sent to the email on their Google account.
+
+For Supabase CLI development, supply `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` and `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_SECRET` in the local environment, enable `auth.external.google` in `supabase/config.toml`, and register `http://127.0.0.1:54321/auth/v1/callback` with the local Google OAuth client. The app callback is already allowlisted for Vite's default port.
+
+[Supabase Google provider setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
+
 ## 2. GitHub
 
 Create/use an isolated `Bakery Manager` repository. Do not initialize or stage the parent Documents directory. This workspace's `.git` path may be managed/protected, so local initialization/commits can require explicit tool approval.

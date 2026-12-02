@@ -12,7 +12,10 @@ export default defineConfig({
   webServer: {
     command: "npm run build && npm run preview -- --port 4173",
     url: "http://127.0.0.1:4173",
-    reuseExistingServer: !process.env.CI,
+    env: {
+      VITE_SUPABASE_URL: "https://bakery-auth.test",
+      VITE_SUPABASE_ANON_KEY: "browser-test-public-key",
+    },
   },
   projects: [
     {

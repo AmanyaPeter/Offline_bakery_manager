@@ -8,7 +8,7 @@ The frontend uses only Supabase public URL/key. A public anonymous/publishable k
 
 ## Offline risk
 
-Authentication sessions are memory-only. No password, refresh token or custom long-lived bearer token is stored in IndexedDB/localStorage. Supabase renews a live session while the page is open. After reload, an online sign-in is needed for synchronization. Cached identity/settings allow continued offline entry; they are not an authorization credential.
+Authentication sessions are memory-only. The one-time PKCE verifier is kept in browser session storage until the auth code exchange. No password, refresh token or custom long-lived bearer token is stored in IndexedDB/localStorage. Supabase renews a live session while the page is open. After reload, an online sign-in is needed for synchronization. Cached identity/settings allow continued offline entry; they are not an authorization credential.
 
 Server role/device changes reject stale actions, retaining rejected records on the phone. Client location changes are not silently reassigned. Role changes preserve historical locations and reset the pull cursor on profile refresh. An offline revoked phone still has its downloaded data and can display cached screens. Server revocation cannot remotely erase it or prevent offline entry. A stolen unlocked phone can read local customer/business data. Use Android screen locks, individual user accounts, and privately stored recovery exports. Do not share accounts between phones owned by different people.
 

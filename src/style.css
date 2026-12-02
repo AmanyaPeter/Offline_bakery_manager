@@ -746,3 +746,88 @@ textarea {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
+
+.workflow-entry,
+.stage-instructions {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-block: 16px;
+  background: var(--accent-soft);
+}
+
+.workflow-entry p,
+.stage-instructions p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+.workflow-entry .button {
+  margin: 12px 0 0;
+}
+
+.workflow-dialog {
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 16px 52px #20263a33;
+}
+
+.workflow-dialog::backdrop {
+  background: #20263a99;
+}
+
+.workflow-dialog h2 {
+  margin: 0;
+}
+
+.workflow-position {
+  margin: 0 0 8px;
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.workflow-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 10px;
+}
+
+@media (min-width: 640px) {
+  .workflow-entry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .workflow-entry .button {
+    flex: 0 0 auto;
+    width: auto;
+    margin: 0;
+  }
+}
+
+.account-provider > p {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+
+.account-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.account-divider::before,
+.account-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
