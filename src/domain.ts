@@ -174,19 +174,21 @@ export function parseQuantity(text: string, scale: number): number {
 }
 export const ugx = (n: number) =>
   "UGX " + Math.round(n).toLocaleString("en-UG");
+const businessDateFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Africa/Kampala",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const displayTimeFormatter = new Intl.DateTimeFormat("en-UG", {
+  timeZone: "Africa/Kampala",
+  dateStyle: "medium",
+  timeStyle: "short",
+});
 export const businessDate = (date: string) =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Africa/Kampala",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(date));
+  businessDateFormatter.format(new Date(date));
 export const displayTime = (date: string) =>
-  new Intl.DateTimeFormat("en-UG", {
-    timeZone: "Africa/Kampala",
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(date));
+  displayTimeFormatter.format(new Date(date));
 export const managerTypes: EventType[] = [
   "production",
   "transfer",
@@ -214,7 +216,7 @@ export function activeFacts(events: BusinessEvent[]) {
     (e) => e.event_type !== "reversal" && !reversed.has(e.event_id),
   );
 }
-export function report(events: BusinessEvent[]) {
+export function report(events: BusinessEvent[], previewEventId?: string) {
   const ordered = [...events].sort(
     (a, b) =>
       a.effective_at.localeCompare(b.effective_at) ||
@@ -235,6 +237,7 @@ export function report(events: BusinessEvent[]) {
     ingredients: Record<string, { quantity: number; value: number }> = {};
   const batchCosts: Record<string, { total: number; perLoaf: number } | null> =
     {};
+  const previewIngredientCosts = new Map<string, number | null>();
   let revenue = 0,
     cash = 0,
     purchases = 0,
@@ -265,8 +268,13 @@ export function report(events: BusinessEvent[]) {
             Math.min(input.quantity, available),
             available,
           );
-          if (input.quantity > available || balance.value === 0)
-            fullyPriced = false;
+          const priced = input.quantity <= available && balance.value > 0;
+          if (!priced) fullyPriced = false;
+          if (e.event_id === previewEventId)
+            previewIngredientCosts.set(
+              input.ingredient_id,
+              priced ? cost : null,
+            );
           inputCost += cost;
           balance.quantity -= input.quantity;
           balance.value -= cost;
@@ -443,6 +451,7 @@ export function report(events: BusinessEvent[]) {
   );
   return {
     batchCosts,
+    previewIngredientCosts,
     allocated,
     inTransit,
     sold,

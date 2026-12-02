@@ -1,9 +1,17 @@
-import React, { useEffect, useState, type FormEvent } from "react";
+import React, {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   BrowserRouter,
   Link,
-  NavLink,
   useNavigate,
   useLocation,
 } from "react-router-dom";
@@ -14,6 +22,7 @@ import {
   report,
   activeFacts,
   parseQuantity,
+  managerTypes,
   ugx,
   displayTime,
   businessDate,
@@ -24,10 +33,15 @@ import {
   type Location,
 } from "./domain";
 import { nextGuidePage, StageInstructions, WorkflowGuide } from "./workflow";
+import { Icon } from "./material";
+import { Inventory, OperationsLinks, ProductionOverview } from "./operations";
+import { OwnerOverview, type OwnerOverviewData } from "./owner-overview";
+import "./theme-colors.css";
 import "./style.css";
 const sync = new Synchronizer(db, transport);
+const ProductionForm = lazy(() => import("./production"));
 const titles: Record<EventType, string> = {
-  production: "Record Bake",
+  production: "Record Production",
   transfer: "Give Bread to Seller",
   receipt: "Received Bread",
   return: "Return Bread",
@@ -43,47 +57,14 @@ const titles: Record<EventType, string> = {
   resolution: "Resolve a Difference",
   reversal: "Correct a Record",
 };
-const actionIconPaths: Record<string, string> = {
-  sale: "M5 8h14l1 12H4L5 8zm4 1V6a3 3 0 0 1 6 0v3",
-  production:
-    "M4 11a8 8 0 0 1 16 0c0 2-1 3-2 4v4H6v-4c-1-1-2-2-2-4zm5-1 1-2m3 2 1-2",
-  transfer: "M3 7h17m-4-4 4 4-4 4M4 17h16m-12-4-4 4 4 4",
-  receipt: "M4 12v7h16v-7M12 3v11m-4-4 4 4 4-4",
-  balance: "M4 5h16v14H4zM4 11h16m-11 4h6",
-  return: "M9 6 4 11l5 5m-5-5h11a5 5 0 0 1 5 5v3",
-  records: "M6 3h9l3 3v15H6zM9 10h6m-6 4h6m-6 4h4",
-  purchase: "M4 7h16v13H4zM8 7V4h8v3m-7 5h6",
-  ingredient_count: "M9 4H5v17h14V4h-4m-6-1h6v4H9zm-1 11 3 3 5-6",
-  expense: "M5 4h14v16l-3-2-4 2-4-2-3 2zm4 5h6m-6 4h6",
-  reports: "M4 4v16h16m-12-4v-4m5 4V8m5 8V5",
-  home: "M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z",
-  backup: "M12 3 4.5 6v5c0 5 3 8 7.5 10 4.5-2 7.5-5 7.5-10V6zM9 12l2 2 4-4",
-  account:
-    "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2",
-  help: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zm-2.5-13a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2m0 4h.01",
-  more: "M4 6h16M4 12h16M4 18h16",
-  chevron: "m9 6 6 6-6 6",
-  sync: "M20 7v5h-5M4 17v-5h5m-4-4a8 8 0 0 1 13-2l2 3M4 15l2 3a8 8 0 0 0 13-2",
-};
-
-function Icon({
-  name,
-  className = "icon",
-}: {
-  name: string;
-  className?: string;
-}) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <path d={actionIconPaths[name]} />
-    </svg>
-  );
-}
+const operationsLinks = [
+  ["/sale", "Record Sale", "sale"],
+  ["/transfer", "Give Bread to Seller", "transfer"],
+  ["/receipts", "Confirm Returned Bread", "receipt"],
+  ["/expense", "Record Expense", "expense"],
+  ["/payment", "Receive Payment", "payment"],
+  ["/records", "Bakery Records", "records"],
+] as const;
 
 function errorText(e: unknown) {
   if (e instanceof Error) {
@@ -104,6 +85,21 @@ function download(name: string, value: unknown) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function App() {
+  const [darkTheme, setDarkTheme] = useState(
+    () => localStorage.getItem("bakery-theme") === "dark",
+  );
+  useEffect(() => {
+    const theme = darkTheme ? "dark" : "light";
+    const root = document.documentElement;
+    root.dataset.theme = theme;
+    localStorage.setItem("bakery-theme", theme);
+    const surface = getComputedStyle(root)
+      .getPropertyValue("--md-sys-color-surface-container-lowest")
+      .trim();
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", surface);
+  }, [darkTheme]);
   const [identity, setIdentity] = useState<Identity | null>(null),
     [ready, setReady] = useState(false),
     [online, setOnline] = useState(navigator.onLine),
@@ -119,16 +115,49 @@ function App() {
     [locations, setLocations] = useState<Location[]>([]),
     [message, setMessage] = useState(""),
     [error, setError] = useState(""),
-    [syncing, setSyncing] = useState(false);
+    [syncing, setSyncing] = useState(false),
+    [syncError, setSyncError] = useState(""),
+    [lastSync, setLastSync] = useState<string>();
+  const runningSync = useRef(false);
   const authenticated = authenticatedUserId !== null;
   const navigate = useNavigate();
+  const authNavigate = useRef(navigate);
+  useEffect(() => {
+    authNavigate.current = navigate;
+  }, [navigate]);
   const location = useLocation();
   const path = location.pathname.slice(1) || "home";
+  const previousPath = useRef(path);
+  useEffect(() => {
+    if (path === previousPath.current) return;
+    previousPath.current = path;
+    if (location.hash) {
+      document.getElementById(location.hash.slice(1))?.scrollIntoView();
+      return;
+    }
+    const heading = document.querySelector<HTMLElement>("main h1");
+    heading?.setAttribute("tabindex", "-1");
+    heading?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }, [path, location.hash]);
   const search = new URLSearchParams(location.search);
   const guidePage = path === "home" ? search.get("guide") : null;
   const guided = search.get("guided") === "1";
-  async function refresh(i = identity) {
-    if (!i) return;
+  const reportDate = useRef("");
+  useEffect(() => {
+    if (path === "home" || path === "batches") {
+      reportDate.current =
+        new URLSearchParams(location.search).get("date") ?? "";
+    }
+  }, [path, location.search]);
+  const selectedDate =
+    path === "home" || path === "batches"
+      ? (search.get("date") ?? "")
+      : reportDate.current;
+  const dateQuery = selectedDate
+    ? "?date=" + encodeURIComponent(selectedDate)
+    : "";
+  const refresh = useCallback(async (i: Identity) => {
     setRecords(await db.visible(i));
     setOutbox(
       (await db.outbox.toArray()).filter(
@@ -140,62 +169,77 @@ function App() {
       (await db.get<Ingredient[]>("ingredients:" + i.bakery_id)) || [],
     );
     setLocations((await db.get<Location[]>("locations:" + i.bakery_id)) || []);
-  }
-  async function loadProfile(userId: string) {
-    if (!supabase) return null;
-    const { data, error } = await supabase
-      .from("profiles")
-      .select("*")
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (error) throw error;
-    if (!data) return null;
-    const i = data as Identity;
-    const old = await db.get<Identity>("identity");
-    if (
-      old?.user_id === i.user_id &&
-      (old.role !== i.role || old.location_id !== i.location_id)
-    )
-      await db.set("cursor:" + i.user_id, 0);
-    const [ings, locs, settings] = await Promise.all([
-      supabase.from("ingredients").select("*"),
-      supabase.from("stock_locations").select("*"),
-      supabase.from("bakery_settings").select("default_price").single(),
-    ]);
-    if (settings.data)
-      await db.set("price:" + i.bakery_id, settings.data.default_price);
-    if (ings.error || locs.error)
-      throw new Error("Could not refresh bakery settings. Try Sync again.");
-    await db.set("ingredients:" + i.bakery_id, ings.data);
-    await db.set("locations:" + i.bakery_id, locs.data);
-    await refresh(i);
-    await db.set("identity", i);
-    setIdentity(i);
-    return i;
-  }
-  async function runSync(force = false) {
-    if (
-      !identity ||
-      identity.user_id !== authenticatedUserId ||
-      !navigator.onLine
-    )
-      return;
-    setSyncing(true);
-    try {
-      const i = await loadProfile(authenticatedUserId);
-      if (!i)
-        throw new Error(
-          "Your bakery access could not be verified. Sign in again.",
-        );
-      await sync.run(i, force);
+    setLastSync(await db.get<string>("lastSync:" + i.user_id));
+    setSyncError(
+      (await db.get<{ message: string }>("syncError:" + i.user_id))?.message ??
+        "",
+    );
+  }, []);
+  const loadProfile = useCallback(
+    async (userId: string) => {
+      if (!supabase) return null;
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("user_id", userId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      const i = data as Identity;
+      const old = await db.get<Identity>("identity");
+      if (
+        old?.user_id === i.user_id &&
+        (old.role !== i.role || old.location_id !== i.location_id)
+      )
+        await db.set("cursor:" + i.user_id, 0);
+      const [ings, locs, settings] = await Promise.all([
+        supabase.from("ingredients").select("*"),
+        supabase.from("stock_locations").select("*"),
+        supabase.from("bakery_settings").select("default_price").single(),
+      ]);
+      if (settings.data)
+        await db.set("price:" + i.bakery_id, settings.data.default_price);
+      if (ings.error || locs.error)
+        throw new Error("Could not refresh bakery settings. Try Sync again.");
+      await db.set("ingredients:" + i.bakery_id, ings.data);
+      await db.set("locations:" + i.bakery_id, locs.data);
       await refresh(i);
-      setError("");
-    } catch (e) {
-      setError("Backup paused: " + errorText(e));
-    } finally {
-      setSyncing(false);
-    }
-  }
+      await db.set("identity", i);
+      setIdentity(i);
+      return i;
+    },
+    [refresh],
+  );
+  const identityUserId = identity?.user_id;
+  const runSync = useCallback(
+    async (force = false) => {
+      if (
+        runningSync.current ||
+        !identityUserId ||
+        identityUserId !== authenticatedUserId ||
+        !online ||
+        !navigator.onLine
+      )
+        return;
+      runningSync.current = true;
+      setSyncing(true);
+      try {
+        const i = await loadProfile(authenticatedUserId);
+        if (!i)
+          throw new Error(
+            "Your bakery access could not be verified. Sign in again.",
+          );
+        await sync.run(i, force);
+        await refresh(i);
+      } catch (e) {
+        setSyncError(errorText(e));
+      } finally {
+        runningSync.current = false;
+        setSyncing(false);
+      }
+    },
+    [identityUserId, authenticatedUserId, online, loadProfile, refresh],
+  );
   useEffect(() => {
     void (async () => {
       try {
@@ -217,7 +261,7 @@ function App() {
       window.removeEventListener("online", update);
       window.removeEventListener("offline", update);
     };
-  }, []);
+  }, [refresh]);
   useEffect(() => {
     if (!ready || !supabase) return;
     let checkedUserId: string | undefined;
@@ -235,7 +279,7 @@ function App() {
           setError(
             "Google sign-in didn’t finish. Choose Continue with Google to try again.",
           );
-          navigate("/account", { replace: true });
+          authNavigate.current("/account", { replace: true });
         }
         return;
       }
@@ -266,14 +310,14 @@ function App() {
             await db.meta.delete("identity");
           }
           setAuthenticatedUserId(userId);
-          navigate(profile ? "/home" : "/account", {
+          authNavigate.current(profile ? "/home" : "/account", {
             replace: returningFromGoogle,
           });
         } catch (e) {
           if (!active || checkedUserId !== userId) return;
           checkedUserId = undefined;
           setError("Could not open your account. " + errorText(e));
-          navigate("/account", { replace: returningFromGoogle });
+          authNavigate.current("/account", { replace: returningFromGoogle });
         } finally {
           if (active && (!checkedUserId || checkedUserId === userId))
             setCheckingAccount(false);
@@ -284,7 +328,7 @@ function App() {
       active = false;
       subscription.unsubscribe();
     };
-  }, [ready]);
+  }, [ready, loadProfile]);
   useEffect(() => {
     void runSync();
     const timer = setInterval(() => void runSync(), 30000);
@@ -298,24 +342,29 @@ function App() {
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("focus", resume);
     };
-  }, [identity?.user_id, authenticatedUserId, online]);
-  const totals = report(records),
+  }, [runSync]);
+  const totals = useMemo(() => report(records), [records]),
     pending = outbox.filter((x) => x.status === "pending"),
     rejected = outbox.filter((x) => x.status === "rejected");
   async function save(type: EventType, payload: unknown, effective: string) {
     if (!identity) return;
     setError("");
+    await db.save(identity, type, payload, effective);
+    setMessage("Saved on this phone.");
+    const next = guided ? nextGuidePage(type) : undefined;
+    navigate(
+      next
+        ? "/home?guide=" + next
+        : type === "production"
+          ? "/batches?date=" + businessDate(effective)
+          : "/home" + dateQuery,
+    );
     try {
-      await db.save(identity, type, payload, effective);
-      await refresh();
-      setMessage("Saved on this phone. Waiting for backup.");
-      const next = guided ? nextGuidePage(type) : undefined;
-      navigate(next ? "/home?guide=" + next : "/home");
-      void runSync(true);
-    } catch (e) {
-      setError(errorText(e));
-      throw e;
+      await refresh(identity);
+    } catch {
+      setError("The record is saved. Reload the app to refresh your records.");
     }
+    void runSync(true);
   }
   async function exportRecords() {
     download(
@@ -331,12 +380,54 @@ function App() {
     setMessage("Recovery file downloaded. Keep it somewhere safe.");
   }
   const seller = identity?.role === "seller";
-  const latestBake =
-    !seller &&
-    activeFacts(records)
-      .reverse()
-      .find((event) => event.event_type === "production");
-  const latestBakeCost = latestBake && totals.batchCosts[latestBake.event_id];
+  const operationAllowed =
+    identity &&
+    (path !== "resolution" || identity.role === "owner") &&
+    (!seller || !managerTypes.includes(path as EventType));
+  const navigation = seller
+    ? ([
+        ["/home", "Register", "home", path === "home"],
+        ["/sale", "Sales", "sale", path === "sale"],
+        [
+          "/balance",
+          "Stock",
+          "balance",
+          ["balance", "bread_count", "damage", "return", "receipt"].includes(
+            path,
+          ),
+        ],
+        [
+          "/records",
+          "Records",
+          "records",
+          ["records", "payment"].includes(path),
+        ],
+      ] as const)
+    : ([
+        ["/home" + dateQuery, "Overview", "home", path === "home"],
+        [
+          "/batches" + dateQuery,
+          "Production",
+          "production",
+          ["batches", "production"].includes(path),
+        ],
+        [
+          "/inventory",
+          "Inventory",
+          "balance",
+          [
+            "inventory",
+            "balance",
+            "bread_count",
+            "damage",
+            "purchase",
+            "ingredient_count",
+            "ingredient_adjustment",
+            "bread_adjustment",
+          ].includes(path),
+        ],
+        ["/reports", "Reports", "reports", path === "reports"],
+      ] as const);
   if (!ready || checkingAccount)
     return (
       <main>
@@ -347,97 +438,140 @@ function App() {
     );
   return (
     <div className={identity ? "pos-shell" : "guest-shell"}>
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
       <header className="pos-header">
-        <Link className="brand" to={identity ? "/home" : "/account"}>
-          <Icon name="production" className="brand-icon" />
+        <Link
+          className="brand"
+          to={identity ? "/home" + dateQuery : "/account"}
+        >
           <span>
             <strong>Bakery Manager</strong>
             {identity?.name && <small>{identity.name}</small>}
           </span>
         </Link>
+        {identity && (
+          <nav className="app-bar-actions" aria-label="Settings and backup">
+            <Link
+              to="/backup"
+              aria-label="Backup"
+              aria-current={path === "backup" ? "page" : undefined}
+            >
+              <Icon
+                name={
+                  !online
+                    ? "offline"
+                    : syncError || rejected.length
+                      ? "warning"
+                      : lastSync && !pending.length && !syncing
+                        ? "backup"
+                        : "sync"
+                }
+              />
+            </Link>
+            <Link
+              to="/account"
+              aria-label="Account"
+              aria-current={path === "account" ? "page" : undefined}
+            >
+              <Icon name="account" />
+            </Link>
+          </nav>
+        )}
       </header>
       {identity && (
         <nav className="pos-navigation" aria-label="Main navigation">
-          <Link
-            to="/home"
-            className={path === "home" ? "active" : undefined}
-            aria-current={path === "home" ? "page" : undefined}
-          >
-            <span className="nav-icon">
-              <Icon name="home" />
-            </span>
-            Register
-          </Link>
-          <NavLink to="/records">
-            <span className="nav-icon">
-              <Icon name="records" />
-            </span>
-            Records
-          </NavLink>
-          <NavLink to="/backup">
-            <span className="nav-icon">
-              <Icon name="backup" />
-            </span>
-            Backup
-          </NavLink>
-          <NavLink to="/account">
-            <span className="nav-icon">
-              <Icon name="account" />
-            </span>
-            Account
-          </NavLink>
+          {navigation.map(([to, title, icon, current]) => (
+            <Link
+              key={title}
+              to={to}
+              aria-current={current ? "page" : undefined}
+            >
+              <span className="nav-icon">
+                <Icon name={icon} />
+              </span>
+              <span>{title}</span>
+            </Link>
+          ))}
         </nav>
       )}
-      <main className={path === "home" && identity ? "pos-home" : "pos-page"}>
+      <main id="main-content" tabIndex={-1}>
         {identity && (
-          <aside
-            className={
-              pending.length || rejected.length ? "status warning" : "status"
-            }
-            aria-live="polite"
-          >
-            <div className="status-details">
-              <strong>
-                <span className={online ? "online-dot" : "offline-dot"} />
-                {online ? "Online" : "Offline — you can keep working"}
-              </strong>
+          <aside className="status" aria-label="Backup status">
+            <div className="status-details" aria-live="polite">
+              <span>
+                <Icon name={online ? "sync" : "offline"} />
+                {online ? "Online" : "Offline · you can keep working"}
+              </span>
+              {syncing && <span>Backing up…</span>}
+              {lastSync &&
+                online &&
+                authenticated &&
+                !syncing &&
+                pending.length === 0 &&
+                rejected.length === 0 &&
+                !syncError && <span className="sync-complete">Up to date</span>}
               {pending.length > 0 && (
                 <span>{pending.length} waiting for backup</span>
               )}
               {rejected.length > 0 && (
-                <Link to="/backup">{rejected.length} need attention</Link>
+                <Link to="/records?status=rejected">
+                  {rejected.length} need attention
+                </Link>
               )}
+              {syncError && <Link to="/backup">Backup needs attention</Link>}
               {online && !authenticated && path !== "account" && (
-                <Link to="/account">Sign in to back up this phone</Link>
+                <Link to="/account">Sign in to back up</Link>
               )}
             </div>
             {online && authenticated && (
               <button
-                className="secondary sync-button"
+                type="button"
+                className="text sync-button"
                 disabled={syncing}
                 onClick={() => void runSync(true)}
               >
-                <Icon name="sync" />
-                {syncing ? "Backing up…" : "Sync now"}
+                Sync now
               </button>
             )}
           </aside>
         )}
         {message && (
-          <div className="notice" role="status">
-            {message}
-            <button className="text" onClick={() => setMessage("")}>
+          <div className="notice">
+            <span role="status">{message}</span>
+            <button
+              type="button"
+              className="text"
+              onClick={() => setMessage("")}
+            >
               Dismiss
             </button>
           </div>
         )}
         {error && (
-          <div className="error" role="alert">
-            {error}
-            <button className="text" onClick={() => setError("")}>
+          <div className="error">
+            <span role="alert">{error}</span>
+            <button type="button" className="text" onClick={() => setError("")}>
               Dismiss
             </button>
           </div>
+        )}
+        {identity && path === "account" && (
+          <label className="check-option theme-option">
+            <input
+              type="checkbox"
+              checked={darkTheme}
+              onChange={(event) => setDarkTheme(event.target.checked)}
+            />
+            Dark appearance
+          </label>
+        )}
+        {identity?.role === "owner" && path === "account" && (
+          <OperationsLinks
+            label="Owner settings"
+            links={[["/admin", "Bakery settings and sellers", "settings"]]}
+          />
         )}
         {!identity ||
         path === "account" ||
@@ -461,15 +595,17 @@ function App() {
           <>
             {path === "home" && (
               <>
-                <div className="register-heading">
-                  <h1>{seller ? "Sales register" : "Bakery register"}</h1>
+                <div className="page-heading">
+                  <h1>{seller ? "Sales register" : "Overview"}</h1>
                   <Link
-                    className="guide-link"
-                    to="/home?guide=start"
+                    className="text"
+                    to={
+                      "/home?guide=start" +
+                      (dateQuery ? "&" + dateQuery.slice(1) : "")
+                    }
                     aria-label="Open step-by-step guide"
                   >
-                    <Icon name="help" />
-                    Guide
+                    <Icon name="help" /> Guide
                   </Link>
                 </div>
                 {guidePage !== null && (
@@ -477,128 +613,124 @@ function App() {
                     key={identity.role + ":" + guidePage}
                     role={identity.role}
                     requestedPage={guidePage}
-                    onClose={() => navigate("/home", { replace: true })}
+                    onClose={() =>
+                      navigate("/home" + dateQuery, { replace: true })
+                    }
                   />
                 )}
-                <div className="workbench">
-                  <section
-                    className="stock-card"
-                    aria-label="Bread at your location"
-                  >
-                    <span>Bread at your location</span>
-                    <strong>
-                      {totals.stock[identity.location_id] || 0}{" "}
-                      <small>loaves</small>
-                    </strong>
-                    <Link to="/balance">
-                      Bread Left <Icon name="chevron" />
-                    </Link>
-                    <Icon name="production" className="stock-icon" />
-                  </section>
-                  <section className="register-actions">
-                    <h2>Quick actions</h2>
-                    <nav className="actions" aria-label="Bakery actions">
-                      {(seller
-                        ? [
-                            ["sale", titles.sale],
-                            ["receipt", titles.receipt],
-                          ]
-                        : [
-                            ["production", titles.production],
-                            ["sale", titles.sale],
-                            ["purchase", titles.purchase],
-                            ["transfer", titles.transfer],
-                          ]
-                      ).map(([url, title]) => (
-                        <Link
-                          key={url}
-                          to={"/" + url}
-                          className={
-                            url === (seller ? "sale" : "production")
-                              ? "primary-action"
-                              : undefined
-                          }
-                        >
-                          <Icon name={url} className="action-icon" />
-                          {title}
-                        </Link>
-                      ))}
-                    </nav>
-                  </section>
-                </div>
-                <div className="register-details">
-                  <details className="register-panel">
-                    <summary>
-                      <Icon name="more" /> More actions <Icon name="chevron" />
-                    </summary>
-                    <nav
-                      className="register-list"
-                      aria-label="More bakery actions"
-                    >
-                      {(seller
-                        ? [["return", titles.return, "return"]]
-                        : [
-                            [
-                              "ingredient_count",
-                              titles.ingredient_count,
-                              "ingredient_count",
-                            ],
-                            ["expense", titles.expense, "expense"],
-                            ["receipts", "Confirm returned bread", "receipt"],
-                            ["reports", "Reports", "reports"],
-                            ...(identity.role === "owner"
-                              ? [["admin", "Owner administration", "account"]]
-                              : []),
-                          ]
-                      ).map(([url, title, icon]) => (
-                        <Link key={url} to={"/" + url}>
-                          <Icon name={icon} /> {title} <Icon name="chevron" />
-                        </Link>
-                      ))}
-                    </nav>
-                  </details>
-                  <details className="register-panel">
-                    <summary>
-                      <Icon name="balance" /> Money summary{" "}
-                      <Icon name="chevron" />
-                    </summary>
-                    <dl className="money-card">
-                      {!seller && (
-                        <div>
-                          <dt>Latest bake cost per loaf</dt>
-                          <dd>
-                            {latestBakeCost
-                              ? ugx(latestBakeCost.perLoaf)
-                              : "Unavailable"}
-                          </dd>
-                        </div>
-                      )}
+                {seller ? (
+                  <>
+                    <dl className="production-summary">
                       <div>
-                        <dt>Money collected</dt>
-                        <dd>{ugx(totals.cash)}</dd>
-                      </div>
-                      <div>
-                        <dt>Customer credit outstanding</dt>
-                        <dd>{ugx(totals.debt)}</dd>
+                        <dt>Bread at your location</dt>
+                        <dd>
+                          {totals.stock[identity.location_id] || 0} loaves
+                        </dd>
                       </div>
                     </dl>
-                  </details>
-                </div>
+                    <nav className="actions" aria-label="Bakery actions">
+                      <Link className="button primary-action" to="/sale">
+                        <Icon name="sale" />
+                        {titles.sale}
+                      </Link>
+                      <Link className="button secondary" to="/receipt">
+                        <Icon name="receipt" />
+                        {titles.receipt}
+                      </Link>
+                    </nav>
+                    <OperationsLinks
+                      label="Seller operations"
+                      links={[
+                        ["/return", titles.return, "return"],
+                        ["/payment", titles.payment, "payment"],
+                        ["/balance", "Bread Left", "balance"],
+                      ]}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <ProductionOverview records={records} totals={totals} />
+                    {totals.discrepancies.length > 0 && (
+                      <p className="warning">
+                        <Icon name="warning" />{" "}
+                        <Link to="/reports#differences">
+                          Review stock and transfer differences (
+                          {totals.discrepancies.length})
+                        </Link>
+                      </p>
+                    )}
+                    <h2>Other operations</h2>
+                    <OperationsLinks
+                      label="Bakery operations"
+                      links={operationsLinks}
+                    />
+                  </>
+                )}
+                <details className="register-panel">
+                  <summary>Money summary</summary>
+                  <dl className="money-card">
+                    <div>
+                      <dt>Money collected</dt>
+                      <dd>{ugx(totals.cash)}</dd>
+                    </div>
+                    <div>
+                      <dt>Customer credit outstanding</dt>
+                      <dd>{ugx(totals.debt)}</dd>
+                    </div>
+                  </dl>
+                </details>
               </>
             )}
-            {path in titles && (
-              <RecordForm
-                key={path}
-                type={path as EventType}
-                records={records}
+            {path === "batches" && !seller && (
+              <ProductionOverview records={records} totals={totals} history />
+            )}
+            {path === "inventory" && !seller && (
+              <Inventory
                 ingredients={ingredients}
-                locations={locations}
-                identity={identity}
-                save={save}
-                guided={guided}
+                totals={totals}
+                owner={identity.role === "owner"}
               />
             )}
-            {path === "receipts" && (
+            {path === "production" && !seller && (
+              <Suspense fallback={<p role="status">Opening production…</p>}>
+                <ProductionForm
+                  day={search.get("date")}
+                  guided={guided}
+                  identity={identity}
+                  ingredients={ingredients}
+                  records={records}
+                  save={(payload, effective) =>
+                    save("production", payload, effective)
+                  }
+                />
+              </Suspense>
+            )}
+            {path !== "production" &&
+              Object.hasOwn(titles, path) &&
+              operationAllowed && (
+                <RecordForm
+                  key={path}
+                  type={path as EventType}
+                  records={records}
+                  ingredients={ingredients}
+                  locations={locations}
+                  identity={identity}
+                  save={save}
+                  guided={guided}
+                />
+              )}
+            {(!operationAllowed ||
+              (seller &&
+                ["inventory", "reports", "batches", "receipts"].includes(
+                  path,
+                )) ||
+              (path === "admin" && identity.role !== "owner")) && (
+              <>
+                <h1>Page unavailable for your role</h1>
+                <Link to="/home">Back to your register</Link>
+              </>
+            )}
+            {path === "receipts" && !seller && (
               <RecordForm
                 type="receipt"
                 records={records}
@@ -626,125 +758,17 @@ function App() {
               </>
             )}
             {path === "records" && (
-              <>
-                <h1>{seller ? "My Records" : "Bakery Records"}</h1>
-                <div className="links">
-                  <Link to="/payment">Receive Payment</Link>
-                  <Link to="/bread_count">Count Bread</Link>
-                  <Link to="/damage">Damaged Bread</Link>
-                  {!seller && (
-                    <>
-                      <Link to="/reversal">Correct a Record</Link>
-                      {identity.role === "owner" && (
-                        <Link to="/resolution">Resolve a Difference</Link>
-                      )}
-                      <Link to="/bread_adjustment">Adjust Bread</Link>
-                      <Link to="/ingredient_adjustment">
-                        Classify Ingredient Difference
-                      </Link>
-                    </>
-                  )}
-                </div>
-                {rejected.map((x) => (
-                  <article className="error" key={x.event_id}>
-                    <strong>
-                      Needs correction: {titles[x.event.event_type]}
-                    </strong>
-                    <p>{x.error}</p>
-                    <p>
-                      {displayTime(x.event.effective_at)} ·{" "}
-                      {x.event_id.slice(0, 8)}
-                    </p>
-                    <p>
-                      This record is kept on the phone and excluded from totals.
-                      Contact the owner before entering a corrected record.
-                    </p>
-                  </article>
-                ))}
-                {[...records].reverse().map((e) => (
-                  <article key={e.event_id}>
-                    <strong>{titles[e.event_type]}</strong>
-                    <p>
-                      {displayTime(e.effective_at)} · {e.entity_id.slice(0, 8)}
-                    </p>
-                    <p>
-                      {e.payload.quantity !== undefined
-                        ? e.event_type.startsWith("ingredient_")
-                          ? String(
-                              e.payload.quantity /
-                                (ingredients.find(
-                                  (i) => i.id === e.payload.ingredient_id,
-                                )?.scale || 1),
-                            ) +
-                            " " +
-                            (ingredients.find(
-                              (i) => i.id === e.payload.ingredient_id,
-                            )?.unit || "") +
-                            " "
-                          : e.payload.quantity + " loaves "
-                        : ""}
-                      {e.event_type === "sale"
-                        ? ugx(e.payload.quantity * e.payload.unit_price)
-                        : ""}
-                      {e.payload.amount ? ugx(e.payload.amount) : ""}
-                    </p>
-                    {e.event_type === "production" && (
-                      <>
-                        <p>
-                          {totals.batchCosts[e.event_id]
-                            ? `Estimated batch cost ${ugx(totals.batchCosts[e.event_id]!.total)} · ${ugx(totals.batchCosts[e.event_id]!.perLoaf)} per loaf`
-                            : "Batch cost unavailable. Check ingredient quantities and purchase history."}
-                        </p>
-                        <ul>
-                          {e.payload.inputs?.map(
-                            (item: {
-                              ingredient_id: string;
-                              quantity: number;
-                            }) => {
-                              const config = ingredients.find(
-                                (i) => i.id === item.ingredient_id,
-                              );
-                              return (
-                                <li key={item.ingredient_id}>
-                                  {config?.name || "Ingredient"}:{" "}
-                                  {item.quantity / (config?.scale || 1)}{" "}
-                                  {config?.unit}
-                                </li>
-                              );
-                            },
-                          )}
-                          {e.payload.baking_cost > 0 && (
-                            <li>
-                              Other baking costs: {ugx(e.payload.baking_cost)}
-                            </li>
-                          )}
-                        </ul>
-                      </>
-                    )}
-                    {e.event_type === "purchase" && (
-                      <ul>
-                        {e.payload.items.map((item: any, n: number) => {
-                          const config = ingredients.find(
-                            (i) => i.id === item.ingredient_id,
-                          );
-                          return (
-                            <li key={n}>
-                              {config?.name || "Ingredient"}:{" "}
-                              {item.quantity / (config?.scale || 1)}{" "}
-                              {config?.unit} · {ugx(item.cost)}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                    {e.payload.notes && <p>{e.payload.notes}</p>}
-                    <small>
-                      {e.server_seq ? "Backed up" : "Waiting for backup"}
-                    </small>
-                  </article>
-                ))}
-                {!records.length && <p>No records yet.</p>}
-              </>
+              <RecordsPage
+                key={location.search}
+                initialType={search.get("type") ?? ""}
+                initialStatus={search.get("status") ?? ""}
+                records={records}
+                rejected={rejected}
+                totals={totals}
+                ingredients={ingredients}
+                seller={seller}
+                owner={identity.role === "owner"}
+              />
             )}
             {path === "reports" && !seller && (
               <Reports
@@ -757,6 +781,21 @@ function App() {
             {path === "backup" && (
               <>
                 <h1>Keep your records safe</h1>
+                {lastSync && (
+                  <p>Last successful sync {displayTime(lastSync)}</p>
+                )}
+                {syncError && (
+                  <p className="warning" role="status">
+                    <Icon name="warning" /> Backup paused. {syncError}
+                  </p>
+                )}
+                {rejected.length > 0 && (
+                  <p>
+                    <Link to="/records?status=rejected">
+                      Review {rejected.length} rejected records
+                    </Link>
+                  </p>
+                )}
                 <p>
                   {pending.length} records have not reached the server. Keep
                   this phone safe until they are backed up.
@@ -767,6 +806,7 @@ function App() {
                   uninstall while backup is pending.
                 </p>
                 <button
+                  type="button"
                   onClick={() =>
                     void navigator.storage
                       ?.persist()
@@ -782,6 +822,7 @@ function App() {
                   Protect phone storage
                 </button>
                 <button
+                  type="button"
                   className="secondary"
                   onClick={() => void exportRecords()}
                 >
@@ -802,7 +843,7 @@ function App() {
                           identity,
                           await file.text(),
                         );
-                        await refresh();
+                        await refresh(identity);
                         setMessage(
                           "Restored " +
                             result +
@@ -822,6 +863,7 @@ function App() {
             )}
             {path === "admin" && identity.role === "owner" && (
               <Admin
+                locations={locations}
                 onError={setError}
                 onMessage={setMessage}
                 refresh={async () =>
@@ -836,6 +878,234 @@ function App() {
     </div>
   );
 }
+function RecordsPage({
+  initialType,
+  initialStatus,
+  records,
+  rejected,
+  totals,
+  ingredients,
+  seller,
+  owner,
+}: {
+  initialType: string;
+  initialStatus: string;
+  records: BusinessEvent[];
+  rejected: Outgoing[];
+  totals: ReturnType<typeof report>;
+  ingredients: Ingredient[];
+  seller: boolean;
+  owner: boolean;
+}) {
+  const [typeFilter, setTypeFilter] = useState(
+    Object.hasOwn(titles, initialType) ? initialType : "",
+  );
+  const [status, setStatus] = useState(
+    ["pending", "synced", "rejected"].includes(initialStatus)
+      ? initialStatus
+      : "",
+  );
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(30);
+  const search = query.trim().toLocaleLowerCase();
+  function matches(event: BusinessEvent) {
+    return (
+      (!typeFilter || event.event_type === typeFilter) &&
+      (!search ||
+        [
+          titles[event.event_type],
+          event.payload.notes,
+          event.payload.customer,
+          event.payload.supplier,
+          event.entity_id,
+        ].some(
+          (value) =>
+            typeof value === "string" &&
+            value.toLocaleLowerCase().includes(search),
+        ))
+    );
+  }
+  const filtered =
+    status === "rejected"
+      ? []
+      : records
+          .filter(
+            (event) =>
+              matches(event) &&
+              (status === "" ||
+                Boolean(event.server_seq) === (status === "synced")),
+          )
+          .reverse();
+  const filteredRejected =
+    status === "" || status === "rejected"
+      ? rejected.filter((item) => matches(item.event))
+      : [];
+  const shownRejected = filteredRejected.slice(0, limit);
+  return (
+    <>
+      <h1>{seller ? "My Records" : "Bakery Records"}</h1>
+      <nav className="links" aria-label="Record actions">
+        <Link to="/payment">Receive Payment</Link>
+        <Link to="/bread_count">Count Bread</Link>
+        <Link to="/damage">Damaged Bread</Link>
+        {!seller && (
+          <>
+            <Link to="/reversal">Correct a Record</Link>
+            {owner && <Link to="/resolution">Resolve a Difference</Link>}
+            <Link to="/bread_adjustment">Adjust Bread</Link>
+            <Link to="/ingredient_adjustment">
+              Classify Ingredient Difference
+            </Link>
+          </>
+        )}
+      </nav>
+      <div className="record-filters">
+        <label>
+          Search records
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setLimit(30);
+            }}
+          />
+        </label>
+        <label>
+          Record type
+          <select
+            value={typeFilter}
+            onChange={(event) => {
+              setTypeFilter(event.target.value);
+              setLimit(30);
+            }}
+          >
+            <option value="">All types</option>
+            {Object.entries(titles).map(([value, name]) => (
+              <option key={value} value={value}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Backup status
+          <select
+            value={status}
+            onChange={(event) => {
+              setStatus(event.target.value);
+              setLimit(30);
+            }}
+          >
+            <option value="">All statuses</option>
+            <option value="pending">Waiting for backup</option>
+            <option value="synced">Backed up</option>
+            <option value="rejected">Needs correction</option>
+          </select>
+        </label>
+      </div>
+      {shownRejected.map((x) => (
+        <article className="error" key={x.event_id}>
+          <strong>Needs correction: {titles[x.event.event_type]}</strong>
+          <p>{x.error}</p>
+          <p>
+            {displayTime(x.event.effective_at)} · {x.event_id.slice(0, 8)}
+          </p>
+          <p>
+            This record is kept on the phone and excluded from totals. Contact
+            the owner before entering a corrected record.
+          </p>
+        </article>
+      ))}
+      {filtered.slice(0, Math.max(0, limit - shownRejected.length)).map((e) => (
+        <article key={e.event_id}>
+          <strong>{titles[e.event_type]}</strong>
+          <p>
+            {displayTime(e.effective_at)} · {e.entity_id.slice(0, 8)}
+          </p>
+          <p>
+            {e.payload.quantity !== undefined
+              ? e.event_type.startsWith("ingredient_")
+                ? String(
+                    e.payload.quantity /
+                      (ingredients.find((i) => i.id === e.payload.ingredient_id)
+                        ?.scale || 1),
+                  ) +
+                  " " +
+                  (ingredients.find((i) => i.id === e.payload.ingredient_id)
+                    ?.unit || "") +
+                  " "
+                : e.payload.quantity + " loaves "
+              : ""}
+            {e.event_type === "sale"
+              ? ugx(e.payload.quantity * e.payload.unit_price)
+              : ""}
+            {e.payload.amount ? ugx(e.payload.amount) : ""}
+          </p>
+          {e.event_type === "production" && (
+            <>
+              <p>
+                {totals.batchCosts[e.event_id]
+                  ? `Estimated batch cost ${ugx(totals.batchCosts[e.event_id]!.total)} · ${ugx(totals.batchCosts[e.event_id]!.perLoaf)} per loaf`
+                  : "Batch cost unavailable. Check ingredient quantities and purchase history."}
+              </p>
+              <ul>
+                {e.payload.inputs?.map(
+                  (item: { ingredient_id: string; quantity: number }) => {
+                    const config = ingredients.find(
+                      (i) => i.id === item.ingredient_id,
+                    );
+                    return (
+                      <li key={item.ingredient_id}>
+                        {config?.name || "Ingredient"}:{" "}
+                        {item.quantity / (config?.scale || 1)} {config?.unit}
+                      </li>
+                    );
+                  },
+                )}
+                {e.payload.baking_cost > 0 && (
+                  <li>Other baking costs: {ugx(e.payload.baking_cost)}</li>
+                )}
+              </ul>
+            </>
+          )}
+          {e.event_type === "purchase" && (
+            <ul>
+              {e.payload.items.map((item: any, n: number) => {
+                const config = ingredients.find(
+                  (i) => i.id === item.ingredient_id,
+                );
+                return (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: Saved purchase lines keep their original positions.
+                  <li key={n}>
+                    {config?.name || "Ingredient"}:{" "}
+                    {item.quantity / (config?.scale || 1)} {config?.unit} ·{" "}
+                    {ugx(item.cost)}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {e.payload.notes && <p>{e.payload.notes}</p>}
+          <small>{e.server_seq ? "Backed up" : "Waiting for backup"}</small>
+        </article>
+      ))}
+      {!filtered.length && !filteredRejected.length && (
+        <p>No matching records.</p>
+      )}
+      {filtered.length + filteredRejected.length > limit && (
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => setLimit(limit + 30)}
+        >
+          Show more records
+        </button>
+      )}
+    </>
+  );
+}
+
 function Account({
   authenticated,
   onReady,
@@ -971,7 +1241,7 @@ function Account({
                 required
               />
             </label>
-            <button disabled={busy}>
+            <button type="submit" disabled={busy}>
               {busy
                 ? "Please wait…"
                 : mode === "signup"
@@ -1020,7 +1290,7 @@ function Account({
                     <input name="bakery" required maxLength={120} />
                   </label>
                 )}
-                <button disabled={busy}>
+                <button type="submit" disabled={busy}>
                   {busy
                     ? "Please wait…"
                     : mode === "join"
@@ -1103,29 +1373,41 @@ function RecordForm({
         : manualAmount;
   const saleBalance = Math.max(0, saleTotal - Number(amountReceived));
   const [formError, setFormError] = useState("");
-  const reversed = new Set(
-    records
-      .filter((e) => e.event_type === "reversal")
-      .map((e) => e.payload.event_id),
-  );
-  const transfers = records.filter(
-    (e) =>
-      ["transfer", "return"].includes(e.event_type) &&
-      !reversed.has(e.event_id) &&
-      (!e.payload.destination ||
-        e.payload.destination === identity.location_id) &&
-      e.location_id !== identity.location_id &&
-      !records.some(
-        (r) =>
-          r.event_type === "receipt" && r.payload.transfer_id === e.entity_id,
+  const reversed = useMemo(
+    () =>
+      new Set(
+        records
+          .filter((event) => event.event_type === "reversal")
+          .map((event) => event.payload.event_id),
       ),
+    [records],
   );
-  const outstandingSales =
-    type === "payment"
-      ? Object.entries(report(records).sales).filter(
-          ([, sale]) => sale.paid < sale.total,
-        )
-      : [];
+  const transfers = useMemo(() => {
+    if (type !== "receipt") return [];
+    const receipts = new Set(
+      records
+        .filter((event) => event.event_type === "receipt")
+        .map((event) => event.payload.transfer_id),
+    );
+    return records.filter(
+      (event) =>
+        (event.event_type === "transfer" || event.event_type === "return") &&
+        !reversed.has(event.event_id) &&
+        (!event.payload.destination ||
+          event.payload.destination === identity.location_id) &&
+        event.location_id !== identity.location_id &&
+        !receipts.has(event.entity_id),
+    );
+  }, [type, records, reversed, identity.location_id]);
+  const outstandingSales = useMemo(
+    () =>
+      type === "payment"
+        ? Object.entries(report(records).sales).filter(
+            ([, sale]) => sale.paid < sale.total,
+          )
+        : [],
+    [type, records],
+  );
   const paymentSale = outstandingSales.find(
     ([id]) => id === paymentSaleId,
   )?.[1];
@@ -1167,6 +1449,13 @@ function RecordForm({
     e.preventDefault();
     if (busy) return;
     const f = new FormData(e.currentTarget);
+    if (
+      type === "reversal" &&
+      !window.confirm(
+        "Reverse this record? The original will stay in the audit history.",
+      )
+    )
+      return;
     setBusy(true);
     setFormError("");
     try {
@@ -1181,21 +1470,6 @@ function RecordForm({
         if (!config) throw new Error("Choose an ingredient first.");
         return parseQuantity(String(f.get(field)), config.scale);
       };
-      if (type === "production") {
-        const inputs = [];
-        for (let n = 0; n < lines; n++) {
-          const ingredient_id = String(f.get("ingredient_" + n) || "");
-          const rawQuantity = f.get("quantity_" + n);
-          if (!ingredient_id && !rawQuantity) continue;
-          inputs.push({
-            ingredient_id,
-            quantity: measured("quantity_" + n, ingredient_id),
-          });
-        }
-        if (inputs.length) p.inputs = inputs;
-        if (p.baking_cost) p.baking_cost = Number(p.baking_cost);
-        else delete p.baking_cost;
-      }
       if (type === "purchase")
         p.items = Array.from({ length: lines }, (_, n) => {
           const ingredient_id = String(f.get("ingredient_" + n));
@@ -1216,24 +1490,27 @@ function RecordForm({
       setBusy(false);
     }
   }
+  const needsDefaultPrice =
+    type === "sale" &&
+    !records.some(
+      (event) =>
+        event.event_type === "sale" && event.user_id === identity.user_id,
+    );
   useEffect(() => {
-    if (
-      type === "sale" &&
-      !records.some(
-        (e) => e.event_type === "sale" && e.user_id === identity.user_id,
-      )
-    )
-      void db.get<number>("price:" + identity.bakery_id).then((p) => {
-        if (typeof p === "number") setUnitPrice(p);
-      });
-  }, []);
+    if (!needsDefaultPrice) return;
+    void db.get<number>("price:" + identity.bakery_id).then((price) => {
+      if (typeof price === "number")
+        setUnitPrice((current) => (current === "" ? price : current));
+    });
+  }, [identity.bakery_id, needsDefaultPrice]);
   const localDate = new Date(Date.now() + 3 * 3600000)
     .toISOString()
     .slice(0, 16);
   return (
     <>
       <Link className="back" to="/home">
-        ‹ Back home
+        <Icon name="back" /> Back to{" "}
+        {identity.role === "seller" ? "register" : "overview"}
       </Link>
       <h1 ref={heading} tabIndex={-1}>
         {titles[type]}
@@ -1274,7 +1551,6 @@ function RecordForm({
       )}
       <form className="transaction-form" onSubmit={submit}>
         {[
-          "production",
           "transfer",
           "return",
           "bread_count",
@@ -1295,49 +1571,6 @@ function RecordForm({
                 ? 0
                 : 1,
           )}
-        {type === "production" && (
-          <fieldset>
-            <legend>What went into this bake</legend>
-            <p className="hint">
-              Enter the ingredients actually used. Record ingredient purchases
-              so the app can estimate their cost.
-            </p>
-            {Array.from({ length: lines }, (_, n) => (
-              <div key={n}>
-                {ingredient("ingredient_" + n, false)}
-                {number(
-                  "quantity_" + n,
-                  "Quantity used in the ingredient’s unit",
-                  0,
-                  {
-                    step: "any",
-                    inputMode: "decimal",
-                    required: false,
-                  },
-                )}
-              </div>
-            ))}
-            {lines < 30 && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setLines(lines + 1)}
-              >
-                Add ingredient
-              </button>
-            )}
-            {number(
-              "baking_cost",
-              "Other costs for this bake (UGX, optional)",
-              0,
-              { required: false },
-            )}
-            <p className="hint">
-              Include costs such as fuel or paid labor here if you can attribute
-              them to this bake. Enter each cost once.
-            </p>
-          </fieldset>
-        )}
         {type === "bread_adjustment" && (
           <label>
             Stock location
@@ -1508,6 +1741,7 @@ function RecordForm({
               1.5 kg or 2 litres.
             </p>
             {Array.from({ length: lines }, (_, n) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: New purchase lines are appended in order.
               <fieldset key={n}>
                 <legend>Item {n + 1}</legend>
                 {ingredient("ingredient_" + n)}
@@ -1674,7 +1908,7 @@ function RecordForm({
             required
           />
         </label>
-        <button disabled={busy}>
+        <button type="submit" disabled={busy}>
           {busy ? "Saving on this phone…" : "Save record"}
         </button>
         <p className="hint">
@@ -1804,9 +2038,10 @@ function Reports({
         expenses and the estimated ingredient cost of damaged bread. These are
         cumulative estimates. Open Records to view individual bake costs.
       </p>
-      <h2>Review differences</h2>
+      <h2 id="differences">Review differences</h2>
       {t.discrepancies.length ? (
         t.discrepancies.map((s, n) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: The ledger returns display text that can repeat.
           <p className="warning" key={n}>
             {s}
           </p>
@@ -1818,11 +2053,13 @@ function Reports({
   );
 }
 function Admin({
+  locations,
   onError,
   onMessage,
   refresh,
   guided,
 }: {
+  locations: Location[];
   onError: (e: string) => void;
   onMessage: (e: string) => void;
   refresh: () => Promise<unknown>;
@@ -1830,9 +2067,12 @@ function Admin({
 }) {
   const [busy, setBusy] = useState(false),
     [token, setToken] = useState(""),
-    [audit, setAudit] = useState<any[]>([]);
+    [audit, setAudit] = useState<OwnerOverviewData>();
   const location = useLocation();
   const ingredientHeading = React.useRef<HTMLHeadingElement>(null);
+  const users = audit?.[0].users;
+  const phones = audit?.[1].devices.filter((phone) => !phone.revoked);
+  const people = new Map(users?.map((user) => [user.user_id, user.name]));
   useEffect(() => {
     if (location.hash === "#add-ingredient") ingredientHeading.current?.focus();
   }, [location.hash]);
@@ -1840,6 +2080,16 @@ function Admin({
     e.preventDefault();
     const form = e.currentTarget;
     const f = new FormData(form);
+    if (
+      action === "revoke_device" &&
+      !window.confirm("Revoke this phone’s access to synchronization?")
+    )
+      return;
+    if (
+      action === "role" &&
+      !window.confirm("Change this user’s access to bakery records?")
+    )
+      return;
     setBusy(true);
     try {
       if (action === "invite")
@@ -1881,7 +2131,9 @@ function Admin({
             <option value="manager">Manager</option>
           </select>
         </label>
-        <button disabled={busy}>Create invitation</button>
+        <button type="submit" disabled={busy}>
+          Create invitation
+        </button>
       </form>
       {token && (
         <div className="notice">
@@ -1895,7 +2147,7 @@ function Admin({
       <h2 id="add-ingredient" tabIndex={-1} ref={ingredientHeading}>
         Add ingredient
       </h2>
-      <StageInstructions stage="ingredients" />
+      {guided && <StageInstructions stage="ingredients" />}
       <form onSubmit={(e) => void submit(e, "ingredient")}>
         <label>
           Name
@@ -1910,6 +2162,7 @@ function Admin({
           <input
             name="scale"
             type="number"
+            inputMode="numeric"
             min="1"
             max="1000000"
             step="1"
@@ -1920,7 +2173,9 @@ function Admin({
         <p className="hint">
           Keep 1000 for amounts such as 1.5 kg. Use 1 for whole pieces only.
         </p>
-        <button disabled={busy}>Add ingredient</button>
+        <button type="submit" disabled={busy}>
+          Add ingredient
+        </button>
       </form>
       {guided && (
         <Link className="button secondary" to="/home?guide=purchase">
@@ -1934,39 +2189,111 @@ function Admin({
           <input
             name="price"
             type="number"
+            inputMode="numeric"
             min="0"
             max="1000000000"
             step="1"
             required
           />
         </label>
-        <button disabled={busy}>Save default price</button>
+        <button type="submit" disabled={busy}>
+          Save default price
+        </button>
       </form>
       <h2>Rename a location</h2>
       <form onSubmit={(e) => void submit(e, "location")}>
-        <label>
-          Location UUID
-          <input name="location_id" required />
+        <label htmlFor="owner-stock-location">
+          Stock location
+          {locations.length ? (
+            <select id="owner-stock-location" name="location_id" required>
+              <option value="">Choose a location</option>
+              {locations.map((item) => (
+                <option value={item.id} key={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="owner-stock-location"
+              name="location_id"
+              required
+              placeholder="Location ID"
+            />
+          )}
         </label>
         <label>
           Name
           <input name="name" required maxLength={120} />
         </label>
-        <button disabled={busy}>Rename location</button>
+        <button type="submit" disabled={busy}>
+          Rename location
+        </button>
       </form>
-      <h2>Revoke a phone</h2>
+      <h2>Users and phones</h2>
+      <button
+        type="button"
+        className="secondary"
+        onClick={async () => {
+          try {
+            setAudit(await rpc<OwnerOverviewData>("owner_overview"));
+          } catch (e) {
+            onError(errorText(e));
+          }
+        }}
+      >
+        Load users, phones and audit trail
+      </button>
+      <h3>Revoke a phone</h3>
       <form onSubmit={(e) => void submit(e, "revoke_device")}>
-        <label>
-          Device UUID
-          <input name="device_id" required />
+        <label htmlFor="owner-phone">
+          Phone
+          {phones ? (
+            <select id="owner-phone" name="device_id" required>
+              <option value="">Choose an active phone</option>
+              {phones.map((phone) => (
+                <option value={phone.id} key={phone.id}>
+                  {people.get(phone.user_id) ?? phone.user_id} ·{" "}
+                  {phone.id.slice(0, 8)} · {displayTime(phone.last_seen)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="owner-phone"
+              name="device_id"
+              required
+              placeholder="Phone ID"
+            />
+          )}
         </label>
-        <button disabled={busy}>Revoke device</button>
+        <button type="submit" disabled={busy}>
+          Revoke device
+        </button>
       </form>
-      <h2>Change user role</h2>
+      <h3>Change user role</h3>
       <form onSubmit={(e) => void submit(e, "role")}>
-        <label>
-          User UUID
-          <input name="user_id" required />
+        <label htmlFor="owner-user">
+          User
+          {users ? (
+            <select id="owner-user" name="user_id" required>
+              <option value="">Choose a user</option>
+              {users
+                .filter((user) => user.role !== "owner")
+                .map((user) => (
+                  <option value={user.user_id} key={user.user_id}>
+                    {user.name} · {user.role}
+                  </option>
+                ))}
+            </select>
+          ) : (
+            <input
+              id="owner-user"
+              name="user_id"
+              required
+              placeholder="User ID"
+            />
+          )}
         </label>
         <label>
           Role
@@ -1975,26 +2302,12 @@ function Admin({
             <option value="manager">Manager</option>
           </select>
         </label>
-        <button disabled={busy}>Change role</button>
+        <button type="submit" disabled={busy}>
+          Change role
+        </button>
       </form>
-      <h2>Audit trail</h2>
-      <button
-        className="secondary"
-        onClick={async () => {
-          try {
-            setAudit(await rpc<any[]>("owner_overview"));
-          } catch (e) {
-            onError(errorText(e));
-          }
-        }}
-      >
-        Load users, devices and audit trail
-      </button>
-      {audit.map((row, n) => (
-        <article key={n}>
-          <pre>{JSON.stringify(row, null, 2)}</pre>
-        </article>
-      ))}
+      {audit && <h2>Users, phones and audit trail</h2>}
+      {audit && <OwnerOverview data={audit} />}
     </>
   );
 }

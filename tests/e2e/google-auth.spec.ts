@@ -13,9 +13,11 @@ const profile = {
 for (const returningUser of [false, true]) {
   test(
     returningUser
-      ? "Google sign-in opens the existing bakery"
+      ? "Google sign-in opens the bakery and backup handles reconnect, retry and rejection"
       : "Google sign-up can join an invited bakery",
-    async ({ page }) => {
+    async ({ page, context }) => {
+      let pushResult: "pause" | "accept" | "reject" = "pause";
+      let pushAttempts = 0;
       let hasProfile = returningUser;
       let codeChallenge = "";
       await page.route("https://bakery-auth.test/**", async (route) => {
@@ -71,6 +73,26 @@ for (const returningUser of [false, true]) {
             return respond([]);
           case "/rest/v1/bakery_settings":
             return respond({ default_price: 2000 });
+          case "/rest/v1/rpc/push_events": {
+            pushAttempts++;
+            const [{ event_id }] = request.postDataJSON().batch;
+            if (pushResult === "pause")
+              return route.fulfill({
+                status: 503,
+                json: { message: "Temporary backup interruption." },
+              });
+            return respond(
+              pushResult === "accept"
+                ? [{ event_id, accepted: true, server_seq: 1 }]
+                : [
+                    {
+                      event_id,
+                      accepted: false,
+                      error: "Record requires owner review.",
+                    },
+                  ],
+            );
+          }
           case "/rest/v1/rpc/pull_events":
             return respond({ events: [], next_cursor: 0, has_more: false });
           default:
@@ -98,6 +120,58 @@ for (const returningUser of [false, true]) {
         Object.entries(sessionStorage),
       );
       expect(storedAuth).toEqual([["bakery-auth-tab", expect.any(String)]]);
+      if (returningUser) {
+        await expect(
+          page.getByText("Up to date", { exact: true }),
+        ).toBeVisible();
+        await context.setOffline(true);
+        await page.getByRole("link", { name: "Stock", exact: true }).click();
+        await page
+          .getByRole("link", { name: "Count Bread Left", exact: true })
+          .click();
+        await page.getByRole("spinbutton", { name: /loaves/i }).fill("0");
+        await page.getByRole("button", { name: "Save record" }).click();
+        await expect(
+          page.getByText("Saved on this phone.", { exact: true }),
+        ).toBeVisible();
+        await expect(page.getByText("1 waiting for backup")).toBeVisible();
+        expect(pushAttempts).toBe(0);
+
+        await context.setOffline(false);
+        await page
+          .getByRole("link", { name: "Backup needs attention" })
+          .click();
+        await expect(
+          page.getByText(/Temporary backup interruption/),
+        ).toBeVisible();
+        pushResult = "accept";
+        await page.getByRole("button", { name: "Sync now" }).click();
+        await expect(
+          page.getByText("Up to date", { exact: true }),
+        ).toBeVisible();
+        await expect(page.getByText("1 waiting for backup")).toBeHidden();
+        expect(pushAttempts).toBe(2);
+
+        pushResult = "reject";
+        await page.getByRole("link", { name: "Stock", exact: true }).click();
+        await page
+          .getByRole("link", { name: "Count Bread Left", exact: true })
+          .click();
+        await page.getByRole("spinbutton", { name: /loaves/i }).fill("0");
+        await page.getByRole("button", { name: "Save record" }).click();
+        await page
+          .getByRole("link", { name: "1 need attention", exact: true })
+          .click();
+        await expect(
+          page.getByRole("combobox", { name: "Backup status" }),
+        ).toHaveValue("rejected");
+        await expect(
+          page.getByText("Record requires owner review."),
+        ).toBeVisible();
+        await expect(
+          page.getByText("Up to date", { exact: true }),
+        ).toBeHidden();
+      }
     },
   );
 }

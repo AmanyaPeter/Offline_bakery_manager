@@ -1,6 +1,6 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-const assets = (await readdir("dist/assets")).map((f) => "/assets/" + f);
+const assets = (await readdir("dist/assets")).sort().map((f) => "/assets/" + f);
 const files = [
   "/",
   "/index.html",
@@ -10,10 +10,12 @@ const files = [
   "/icon-512.png",
   ...assets,
 ];
-const hash = createHash("sha256")
-  .update(await readFile("dist/index.html"))
-  .digest("hex")
-  .slice(0, 16);
+const cacheHash = createHash("sha256");
+for (const file of files.slice(1)) {
+  cacheHash.update(file);
+  cacheHash.update(await readFile("dist" + file));
+}
+const hash = cacheHash.digest("hex").slice(0, 16);
 await writeFile(
   "dist/sw.js",
   `const CACHE='bakery-${hash}';const FILES=${JSON.stringify(files)};
