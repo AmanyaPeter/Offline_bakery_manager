@@ -189,16 +189,6 @@ export const businessDate = (date: string) =>
   businessDateFormatter.format(new Date(date));
 export const displayTime = (date: string) =>
   displayTimeFormatter.format(new Date(date));
-export const managerTypes: EventType[] = [
-  "production",
-  "transfer",
-  "purchase",
-  "ingredient_count",
-  "ingredient_adjustment",
-  "expense",
-  "bread_adjustment",
-  "reversal",
-];
 const prorate = (amount: number, part: number, whole: number) =>
   whole > 0
     ? Number(

@@ -209,6 +209,17 @@ test("installed shell saves bread offline and survives a reload", async ({
   await page.getByRole("link", { name: "View all production records" }).click();
   await expect(page.getByLabel("Record type")).toHaveValue("production");
   await expect(page.getByText(/Estimated batch cost UGX 2,500/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Correct a Record" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Resolve a Difference" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Record Ingredient Purchase" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Add Ingredient", exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "Account", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Bakery settings and sellers" })).toHaveCount(0);
+  for (const path of ["/admin", "/resolution", "/return"]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { name: "Page unavailable for your role" })).toBeVisible();
+  }
 });
 test("seller register puts sales and receipts first", async ({
   page,
@@ -296,6 +307,19 @@ test("seller register puts sales and receipts first", async ({
   await guide.getByRole("button", { name: "Close guide" }).click();
   await expect(page.getByText("20 loaves", { exact: true })).toBeVisible();
   await expect(page.getByText("2 waiting for backup")).toBeVisible();
+
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  await expect(navigation.getByRole("link")).toHaveText(["Register", "Sales", "Stock", "Records"]);
+  await navigation.getByRole("link", { name: "Records" }).click();
+  await expect(page.getByRole("link", { name: "Receive Payment" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Correct a Record" })).toHaveCount(0);
+  const recordType = page.getByLabel("Record type");
+  await expect(recordType.locator('option[value="transfer"]')).toHaveCount(1);
+  await expect(recordType.locator('option[value="production"]')).toHaveCount(0);
+  for (const path of ["/inventory", "/production", "/receipts", "/reports", "/admin"]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { name: "Page unavailable for your role" })).toBeVisible();
+  }
 });
 
 test("owner routes render offline at phone width and support large text and dark appearance", async ({
@@ -321,9 +345,8 @@ test("owner routes render offline at phone width and support large text and dark
     "/expense": "Expenses",
     "/purchase": "Bought Ingredients",
     "/transfer": "Give Bread to Seller",
-    "/receipt": "Received Bread",
-    "/receipts": "Received Bread",
-    "/return": "Return Bread",
+    "/receipt": "Confirm Returned Bread",
+    "/receipts": "Confirm Returned Bread",
     "/damage": "Damaged Bread",
     "/bread_count": "Count Bread Left",
     "/bread_adjustment": "Adjust Bread",
@@ -343,6 +366,12 @@ test("owner routes render offline at phone width and support large text and dark
     ).toBeLessThanOrEqual(320);
   }
 
+  await page.goto("/return");
+  await expect(page.getByRole("heading", { name: "Page unavailable for your role" })).toBeVisible();
+  await page.goto("/inventory");
+  await expect(page.getByRole("link", { name: "Add Ingredient", exact: true })).toBeVisible();
+  await page.goto("/records");
+  await expect(page.getByRole("link", { name: "Resolve a Difference" })).toBeVisible();
   await page.goto("/expense");
   await page.getByLabel("Category").selectOption("Transport");
   await page.getByRole("spinbutton", { name: /amount/i }).fill("5000");

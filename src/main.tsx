@@ -22,7 +22,6 @@ import {
   report,
   activeFacts,
   parseQuantity,
-  managerTypes,
   ugx,
   displayTime,
   businessDate,
@@ -31,7 +30,9 @@ import {
   type EventType,
   type Ingredient,
   type Location,
+  type Role,
 } from "./domain";
+import { canAccessPage, canRecord } from "./permissions";
 import { nextGuidePage, StageInstructions, WorkflowGuide } from "./workflow";
 import { Icon } from "./material";
 import { Inventory, OperationsLinks, ProductionOverview } from "./operations";
@@ -347,7 +348,8 @@ function App() {
     pending = outbox.filter((x) => x.status === "pending"),
     rejected = outbox.filter((x) => x.status === "rejected");
   async function save(type: EventType, payload: unknown, effective: string) {
-    if (!identity) return;
+    if (!identity || !canRecord(identity.role, type))
+      throw new Error("Your role cannot record this action.");
     setError("");
     await db.save(identity, type, payload, effective);
     setMessage("Saved on this phone.");
@@ -380,10 +382,6 @@ function App() {
     setMessage("Recovery file downloaded. Keep it somewhere safe.");
   }
   const seller = identity?.role === "seller";
-  const operationAllowed =
-    identity &&
-    (path !== "resolution" || identity.role === "owner") &&
-    (!seller || !managerTypes.includes(path as EventType));
   const navigation = seller
     ? ([
         ["/home", "Register", "home", path === "home"],
@@ -482,7 +480,7 @@ function App() {
       </header>
       {identity && (
         <nav className="pos-navigation" aria-label="Main navigation">
-          {navigation.map(([to, title, icon, current]) => (
+          {navigation.filter(([to]) => canAccessPage(identity.role, to)).map(([to, title, icon, current]) => (
             <Link
               key={title}
               to={to}
@@ -567,9 +565,10 @@ function App() {
             Dark appearance
           </label>
         )}
-        {identity?.role === "owner" && path === "account" && (
+        {identity && path === "account" && (
           <OperationsLinks
             label="Owner settings"
+            role={identity.role}
             links={[["/admin", "Bakery settings and sellers", "settings"]]}
           />
         )}
@@ -591,6 +590,11 @@ function App() {
             onError={setError}
             hasIdentity={!!identity}
           />
+        ) : !canAccessPage(identity.role, path) ? (
+          <>
+            <h1>Page unavailable for your role</h1>
+            <Link to="/home">{seller ? "Back to your register" : "Back to overview"}</Link>
+          </>
         ) : (
           <>
             {path === "home" && (
@@ -640,6 +644,7 @@ function App() {
                     </nav>
                     <OperationsLinks
                       label="Seller operations"
+                      role={identity.role}
                       links={[
                         ["/return", titles.return, "return"],
                         ["/payment", titles.payment, "payment"],
@@ -662,6 +667,7 @@ function App() {
                     <h2>Other operations</h2>
                     <OperationsLinks
                       label="Bakery operations"
+                      role={identity.role}
                       links={operationsLinks}
                     />
                   </>
@@ -681,17 +687,17 @@ function App() {
                 </details>
               </>
             )}
-            {path === "batches" && !seller && (
+            {path === "batches" && (
               <ProductionOverview records={records} totals={totals} history />
             )}
-            {path === "inventory" && !seller && (
+            {path === "inventory" && (
               <Inventory
                 ingredients={ingredients}
                 totals={totals}
-                owner={identity.role === "owner"}
+                role={identity.role}
               />
             )}
-            {path === "production" && !seller && (
+            {path === "production" && (
               <Suspense fallback={<p role="status">Opening production…</p>}>
                 <ProductionForm
                   day={search.get("date")}
@@ -705,9 +711,7 @@ function App() {
                 />
               </Suspense>
             )}
-            {path !== "production" &&
-              Object.hasOwn(titles, path) &&
-              operationAllowed && (
+            {path !== "production" && Object.hasOwn(titles, path) && (
                 <RecordForm
                   key={path}
                   type={path as EventType}
@@ -719,18 +723,7 @@ function App() {
                   guided={guided}
                 />
               )}
-            {(!operationAllowed ||
-              (seller &&
-                ["inventory", "reports", "batches", "receipts"].includes(
-                  path,
-                )) ||
-              (path === "admin" && identity.role !== "owner")) && (
-              <>
-                <h1>Page unavailable for your role</h1>
-                <Link to="/home">Back to your register</Link>
-              </>
-            )}
-            {path === "receipts" && !seller && (
+            {path === "receipts" && (
               <RecordForm
                 type="receipt"
                 records={records}
@@ -766,11 +759,10 @@ function App() {
                 rejected={rejected}
                 totals={totals}
                 ingredients={ingredients}
-                seller={seller}
-                owner={identity.role === "owner"}
+                role={identity.role}
               />
             )}
-            {path === "reports" && !seller && (
+            {path === "reports" && (
               <Reports
                 records={records}
                 locations={locations}
@@ -861,7 +853,7 @@ function App() {
                 </p>
               </>
             )}
-            {path === "admin" && identity.role === "owner" && (
+            {path === "admin" && (
               <Admin
                 locations={locations}
                 onError={setError}
@@ -885,8 +877,7 @@ function RecordsPage({
   rejected,
   totals,
   ingredients,
-  seller,
-  owner,
+  role,
 }: {
   initialType: string;
   initialStatus: string;
@@ -894,12 +885,17 @@ function RecordsPage({
   rejected: Outgoing[];
   totals: ReturnType<typeof report>;
   ingredients: Ingredient[];
-  seller: boolean;
-  owner: boolean;
+  role: Role;
 }) {
-  const [typeFilter, setTypeFilter] = useState(
-    Object.hasOwn(titles, initialType) ? initialType : "",
+  const visibleTypes = new Set([
+    ...records.map((record) => record.event_type),
+    ...rejected.map(({ event }) => event.event_type),
+  ]);
+  const recordTypes = (Object.keys(titles) as EventType[]).filter(
+    (type) => canRecord(role, type) || visibleTypes.has(type),
   );
+  const [requestedType, setTypeFilter] = useState(initialType);
+  const typeFilter = recordTypes.find((type) => type === requestedType) ?? "";
   const [status, setStatus] = useState(
     ["pending", "synced", "rejected"].includes(initialStatus)
       ? initialStatus
@@ -943,21 +939,19 @@ function RecordsPage({
   const shownRejected = filteredRejected.slice(0, limit);
   return (
     <>
-      <h1>{seller ? "My Records" : "Bakery Records"}</h1>
+      <h1>{role === "seller" ? "My Records" : "Bakery Records"}</h1>
       <nav className="links" aria-label="Record actions">
-        <Link to="/payment">Receive Payment</Link>
-        <Link to="/bread_count">Count Bread</Link>
-        <Link to="/damage">Damaged Bread</Link>
-        {!seller && (
-          <>
-            <Link to="/reversal">Correct a Record</Link>
-            {owner && <Link to="/resolution">Resolve a Difference</Link>}
-            <Link to="/bread_adjustment">Adjust Bread</Link>
-            <Link to="/ingredient_adjustment">
-              Classify Ingredient Difference
-            </Link>
-          </>
-        )}
+        {([
+          ["payment", "Receive Payment"],
+          ["bread_count", "Count Bread"],
+          ["damage", "Damaged Bread"],
+          ["reversal", "Correct a Record"],
+          ["resolution", "Resolve a Difference"],
+          ["bread_adjustment", "Adjust Bread"],
+          ["ingredient_adjustment", "Classify Ingredient Difference"],
+        ] as const)
+          .filter(([type]) => canRecord(role, type))
+          .map(([type, title]) => <Link key={type} to={`/${type}`}>{title}</Link>)}
       </nav>
       <div className="record-filters">
         <label>
@@ -981,9 +975,9 @@ function RecordsPage({
             }}
           >
             <option value="">All types</option>
-            {Object.entries(titles).map(([value, name]) => (
+            {recordTypes.map((value) => (
               <option key={value} value={value}>
-                {name}
+                {titles[value]}
               </option>
             ))}
           </select>
@@ -1391,14 +1385,14 @@ function RecordForm({
     );
     return records.filter(
       (event) =>
-        (event.event_type === "transfer" || event.event_type === "return") &&
+        (identity.role === "seller"
+          ? event.event_type === "transfer" && event.payload.destination === identity.location_id
+          : event.event_type === "return") &&
         !reversed.has(event.event_id) &&
-        (!event.payload.destination ||
-          event.payload.destination === identity.location_id) &&
         event.location_id !== identity.location_id &&
         !receipts.has(event.entity_id),
     );
-  }, [type, records, reversed, identity.location_id]);
+  }, [type, records, reversed, identity.location_id, identity.role]);
   const outstandingSales = useMemo(
     () =>
       type === "payment"
@@ -1513,7 +1507,9 @@ function RecordForm({
         {identity.role === "seller" ? "register" : "overview"}
       </Link>
       <h1 ref={heading} tabIndex={-1}>
-        {titles[type]}
+        {type === "receipt" && identity.role !== "seller"
+          ? "Confirm Returned Bread"
+          : titles[type]}
       </h1>
       {type === "receipt" && identity.role !== "seller" ? (
         <aside className="stage-instructions">

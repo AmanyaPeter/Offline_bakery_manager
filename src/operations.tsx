@@ -7,22 +7,28 @@ import {
   ugx,
   type BusinessEvent,
   type Ingredient,
+  type Role,
   type report,
 } from "./domain";
 import { Icon, type IconName } from "./material";
+import { canAccessPage } from "./permissions";
 
 type Totals = ReturnType<typeof report>;
 
 export function OperationsLinks({
   links,
   label,
+  role,
 }: {
   links: readonly (readonly [string, string, IconName])[];
   label: string;
+  role: Role;
 }) {
+  const availableLinks = links.filter(([to]) => canAccessPage(role, to));
+  if (!availableLinks.length) return null;
   return (
     <nav className="record-links" aria-label={label}>
-      {links.map(([to, text, icon]) => (
+      {availableLinks.map(([to, text, icon]) => (
         <Link key={to} to={to}>
           <Icon name={icon} />
           <span>{text}</span>
@@ -154,17 +160,18 @@ export function ProductionOverview({
 export function Inventory({
   ingredients,
   totals,
-  owner,
+  role,
 }: {
   ingredients: Ingredient[];
   totals: Totals;
-  owner: boolean;
+  role: Role;
 }) {
   return (
     <>
       <h1>Inventory</h1>
       <OperationsLinks
         label="Inventory actions"
+        role={role}
         links={[
           ["/purchase", "Record Ingredient Purchase", "purchase"],
           ["/ingredient_count", "Count Ingredients", "ingredient_count"],
@@ -174,9 +181,7 @@ export function Inventory({
             "warning",
           ],
           ["/balance", "Bread Stock", "balance"],
-          ...(owner
-            ? [["/admin#add-ingredient", "Add Ingredient", "add"] as const]
-            : []),
+          ["/admin#add-ingredient", "Add Ingredient", "add"],
         ]}
       />
       <h2>Ingredient balances</h2>
