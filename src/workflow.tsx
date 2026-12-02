@@ -109,6 +109,7 @@ export function WorkflowGuide({
     return () => element?.close();
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Announce each new step when the guide heading changes.
   useEffect(() => {
     heading.current?.focus();
   }, [page]);

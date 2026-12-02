@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 const identity = {
   user_id: "11111111-1111-4111-8111-111111111111",
   bakery_id: "22222222-2222-4222-8222-222222222222",
@@ -6,10 +7,10 @@ const identity = {
   role: "manager",
   name: "Test Manager",
 };
-test("installed shell saves bread offline and survives a reload", async ({
-  page,
-  context,
-}) => {
+async function seedProfile(
+  page: import("@playwright/test").Page,
+  cachedIdentity: Omit<typeof identity, "role"> & { role: string },
+) {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await page.evaluate(async (i) => {
@@ -38,17 +39,23 @@ test("installed shell saves bread offline and survives a reload", async ({
       };
     });
     await navigator.serviceWorker.ready;
-  }, identity);
+  }, cachedIdentity);
   await page.reload();
-  await expect(
-    page.getByRole("heading", { name: "Bakery register" }),
-  ).toBeVisible();
+}
+
+test("installed shell saves bread offline and survives a reload", async ({
+  page,
+  context,
+}) => {
+  await seedProfile(page, identity);
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
   await page.screenshot({
     path: "test-results/mobile-home.png",
-    fullPage: true,
   });
   await page.setViewportSize({ width: 320, height: 640 });
-  await expect(page.getByRole("link", { name: "Record Bake" })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Record Production" }),
+  ).toBeVisible();
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(320);
@@ -92,7 +99,11 @@ test("installed shell saves bread offline and survives a reload", async ({
   await guide.getByRole("button", { name: "Close guide" }).click();
   await page.reload();
   await expect(page.getByText("2 waiting for backup")).toBeVisible();
-  await expect(page.getByText("180 loaves", { exact: false })).toBeVisible();
+  await expect(page.getByText("200", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await page.getByRole("link", { name: "Bread Stock", exact: true }).click();
+  await expect(page.getByText("180 loaves", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
   await expect(page.getByText("Money collected", { exact: true })).toBeHidden();
   await page.setViewportSize({ width: 1280, height: 800 });
   const mainNavigation = page.getByRole("navigation", {
@@ -107,8 +118,7 @@ test("installed shell saves bread offline and survives a reload", async ({
   await expect(page.locator(".money-card")).toBeVisible();
   await expect(page.locator(".money-card")).toContainText("UGX 10,000");
   await expect(page.locator(".money-card")).toContainText("UGX 30,000");
-  await page.getByText("More actions", { exact: true }).click();
-  await page.getByRole("link", { name: "Reports" }).click();
+  await mainNavigation.getByRole("link", { name: "Reports" }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(
     page.locator("dl div").filter({ hasText: "Customer credit outstanding" }),
@@ -116,7 +126,7 @@ test("installed shell saves bread offline and survives a reload", async ({
   await expect(
     page.locator("dl div").filter({ hasText: "Money collected" }),
   ).toContainText("UGX 10,000");
-  await page.getByRole("link", { name: "Register", exact: true }).click();
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
   await page.getByRole("link", { name: "Open step-by-step guide" }).click();
   await guide.getByRole("link", { name: "Record a purchase" }).click();
   await page
@@ -128,10 +138,7 @@ test("installed shell saves bread offline and survives a reload", async ({
   await expect(guide).toHaveAccessibleName("Record a bake");
   await guide.getByRole("button", { name: "Close guide" }).click();
   await expect(page.getByText("3 waiting for backup")).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "Main navigation" })
-    .getByRole("link", { name: "Records", exact: true })
-    .click();
+  await page.getByRole("link", { name: "Bakery Records", exact: true }).click();
   await expect(page.getByText(/Flour: 1.5 kg/)).toBeVisible();
   await page.getByRole("link", { name: "Receive Payment" }).click();
   const sale = page.getByRole("combobox", { name: "Sale", exact: true });
@@ -149,10 +156,59 @@ test("installed shell saves bread offline and survives a reload", async ({
   await page.getByText("Money summary", { exact: true }).click();
   await expect(page.locator(".money-card")).toContainText("UGX 22,000");
   await expect(page.locator(".money-card")).toContainText("UGX 18,000");
-  await mainNavigation.getByRole("link", { name: "Backup" }).click();
+  await page.getByRole("link", { name: "Backup", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Keep your records safe" }),
   ).toBeVisible();
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
+  await page
+    .getByRole("link", { name: "Record Production", exact: true })
+    .click();
+  await page.getByLabel("Number of loaves").fill("10");
+  await page
+    .getByRole("combobox", { name: "Ingredient", exact: true })
+    .selectOption("44444444-4444-4444-8444-444444444444");
+  await page.getByLabel("Quantity used (kg)").fill("1");
+  await page.getByLabel("Other baking costs (UGX, optional)").fill("500");
+  await expect(
+    page.getByText("Estimated ingredient cost UGX 2,000"),
+  ).toBeVisible();
+  await expect(page.getByText("UGX 2,500", { exact: true })).toBeVisible();
+  await expect(page.getByText("UGX 250", { exact: true })).toBeVisible();
+  await page.screenshot({ path: "test-results/mobile-production.png" });
+  const saveBake = page.getByRole("button", { name: "Save record" });
+  await saveBake.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/mobile-production-cost.png" });
+  await saveBake.click();
+  await expect(
+    page.getByRole("heading", { name: "Production", exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("UGX 2,500 · UGX 250 per loaf")).toBeVisible();
+  await expect(page.getByText("5 waiting for backup")).toBeVisible();
+  expect(
+    await page.evaluate(async () => {
+      const text = await document.fonts.load("16px Roboto");
+      const icons = await document.fonts.load(
+        '24px "Material Symbols Outlined"',
+      );
+      return [...text, ...icons].filter((font) => font.status === "loaded")
+        .length;
+    }),
+  ).toBe(2);
+  const date = page.getByLabel("Reporting date");
+  const originalDate = await date.inputValue();
+  await date.fill("2000-01-01");
+  await expect(
+    page.getByText("No production recorded for this date."),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
+  await page.getByRole("link", { name: "Production", exact: true }).click();
+  await expect(date).toHaveValue("2000-01-01");
+  await date.fill(originalDate);
+  await page.getByRole("link", { name: "View all production records" }).click();
+  await expect(page.getByLabel("Record type")).toHaveValue("production");
+  await expect(page.getByText(/Estimated batch cost UGX 2,500/)).toBeVisible();
 });
 test("seller register puts sales and receipts first", async ({
   page,
@@ -205,15 +261,15 @@ test("seller register puts sales and receipts first", async ({
     name: "Bakery actions",
     exact: true,
   });
-  await expect(quickActions.getByRole("link")).toHaveText([
+  await expect(quickActions.getByRole("link").nth(0)).toHaveAccessibleName(
     "Sold Bread",
+  );
+  await expect(quickActions.getByRole("link").nth(1)).toHaveAccessibleName(
     "Received Bread",
-  ]);
+  );
   await expect(
     page.getByRole("link", { name: "Bread Left", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("link", { name: "Return Bread" })).toBeHidden();
-  await page.getByText("More actions", { exact: true }).click();
   await expect(page.getByRole("link", { name: "Return Bread" })).toBeVisible();
   const openGuide = page.getByRole("link", { name: "Open step-by-step guide" });
   await openGuide.click();
@@ -240,4 +296,103 @@ test("seller register puts sales and receipts first", async ({
   await guide.getByRole("button", { name: "Close guide" }).click();
   await expect(page.getByText("20 loaves", { exact: true })).toBeVisible();
   await expect(page.getByText("2 waiting for backup")).toBeVisible();
+});
+
+test("owner routes render offline at phone width and support large text and dark appearance", async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await seedProfile(page, { ...identity, role: "owner" });
+  await context.setOffline(true);
+
+  const routes = {
+    "/home": "Overview",
+    "/batches": "Production",
+    "/production": "Record Production",
+    "/inventory": "Inventory",
+    "/reports": "Reports",
+    "/records": "Bakery Records",
+    "/backup": "Keep your records safe",
+    "/admin": "Owner administration",
+    "/balance": "Bread Left",
+    "/sale": "Sold Bread",
+    "/payment": "Receive Payment",
+    "/expense": "Expenses",
+    "/purchase": "Bought Ingredients",
+    "/transfer": "Give Bread to Seller",
+    "/receipt": "Received Bread",
+    "/receipts": "Received Bread",
+    "/return": "Return Bread",
+    "/damage": "Damaged Bread",
+    "/bread_count": "Count Bread Left",
+    "/bread_adjustment": "Adjust Bread",
+    "/ingredient_count": "Count Ingredients Left",
+    "/ingredient_adjustment": "Classify Ingredient Difference",
+    "/resolution": "Resolve a Difference",
+    "/reversal": "Correct a Record",
+  };
+  for (const [route, title] of Object.entries(routes)) {
+    await page.goto(route);
+    await expect(
+      page.getByRole("heading", { name: title, exact: true }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+      route,
+    ).toBeLessThanOrEqual(320);
+  }
+
+  await page.goto("/expense");
+  await page.getByLabel("Category").selectOption("Transport");
+  await page.getByRole("spinbutton", { name: /amount/i }).fill("5000");
+  await page.getByRole("button", { name: "Save record", exact: true }).click();
+  await expect(page.getByText("1 waiting for backup")).toBeVisible();
+  await page.getByRole("link", { name: "Reports", exact: true }).click();
+  await expect(
+    page.locator("dl div").filter({ hasText: "Operating expenses" }),
+  ).toContainText("UGX 5,000");
+
+  await page.goto("/home");
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("link", { name: "Skip to content" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  const wcag = () =>
+    new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+      .analyze();
+  expect((await wcag()).violations).toEqual([]);
+
+  await page.getByRole("link", { name: "Account", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Dark appearance" }).check();
+  await expect(
+    page.getByRole("link", { name: "Bakery settings and sellers" }),
+  ).toBeVisible();
+  await page.goto("/home");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  expect((await wcag()).violations).toEqual([]);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320);
+  await expect(
+    page.getByRole("link", { name: "Record Production", exact: true }),
+  ).toBeVisible();
+
+  await page.goto("/production");
+  await expect(
+    page.getByRole("heading", { name: "Record Production" }),
+  ).toBeVisible();
+  expect((await wcag()).violations).toEqual([]);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(
+    page.getByRole("navigation", { name: "Main navigation" }),
+  ).toHaveCSS("position", "static");
 });
